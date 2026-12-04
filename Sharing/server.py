@@ -249,7 +249,11 @@ class Handler(BaseHTTPRequestHandler):
                 "on conflict(post_id) do update set body=excluded.body where owner=excluded.owner",
                 (post["id"], owner, json.dumps(post))
             ).rowcount
-            if changed and raw.get("profile") is not None:
+            if changed and isinstance(raw.get("profile"), dict):
+                if "cardURL" not in raw["profile"]:
+                    previous = db.execute("select body from profiles where owner=?", (owner,)).fetchone()
+                    if previous:
+                        profile["cardURL"] = json.loads(previous[0])["cardURL"]
                 db.execute("insert into profiles values (?,?) on conflict(owner) do update set body=excluded.body",
                            (owner, json.dumps(profile)))
         self.send(204 if changed else 403)

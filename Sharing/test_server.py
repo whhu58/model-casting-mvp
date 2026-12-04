@@ -98,6 +98,9 @@ class SharingTest(unittest.TestCase):
             profile = get(path, reader)["profile"]
             self.assertEqual(profile["cardURL"], "https://example.com/cards/sample")
             self.assertNotIn("birthday", profile)
+            del post["profile"]["cardURL"]
+            self.assertEqual(self.request("POST", "/feed", post, owner=writer)[0], 204)
+            self.assertEqual(get(path, reader)["profile"]["cardURL"], profile["cardURL"])
             for action in ("save", "follow"):
                 self.assertEqual(self.request("POST", path, dict(action=action, enabled=True), owner=reader)[0], 204)
             self.assertTrue(get(path, reader)["saved"])

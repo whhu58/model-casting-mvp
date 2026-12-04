@@ -296,7 +296,9 @@ private struct FeedAPI {
         guard var payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
             throw CastingError("无法生成动态。")
         }
-        payload["profile"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
+        var publicFields = ["name": profile.name, "city": profile.city, "bio": profile.bio]
+        if !profile.cardURL.isEmpty { publicFields["cardURL"] = profile.cardURL }
+        payload["profile"] = publicFields
         _ = try await send(endpoint, method: "POST", key: key, body: JSONSerialization.data(withJSONObject: payload))
     }
 
