@@ -1,0 +1,548 @@
+import CryptoKit
+import ImageIO
+import PhotosUI
+import SwiftUI
+import UIKit
+
+struct PortfolioScreen: View {
+    @EnvironmentObject private var store: CastingStore
+    @State private var draft = ModelProfile()
+    @State private var editions: [CardEdition] = []
+    @State private var active = UUID()
+    @State private var preview = ModelProfile()
+    @State private var loaded = false
+    @State private var notice: String?
+    @Environment(\.scenePhase) private var phase
+    @State private var showPreview = false
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("职业名", text: $draft.name)
+                TextField("常驻城市", text: $draft.city)
+                TextField("一句话介绍", text: $draft.bio, axis: .vertical)
+                TextField("商务邮箱", text: $draft.email.text)
+                    .keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                TextField("身高", text: $draft.heightValue.text).keyboardType(.decimalPad)
+                Picker("身高单位", selection: Binding(get: { draft.heightUnit ?? "cm" }, set: { draft.changeHeightUnit(to: $0) })) {
+                    Text("cm").tag("cm"); Text("in").tag("in")
+                }
+                TextField("鞋码", text: $draft.shoeSize.text).keyboardType(.decimalPad)
+                Picker("鞋码体系", selection: $draft.shoeSystem.defaulting("EU")) {
+                    ForEach(["EU", "US", "UK"], id: \.self) { Text($0) }
+                }
+                Toggle("公开鞋码", isOn: $draft.showShoes.defaulting(false))
+                TextField("尺寸（选填，例如 182 cm）", text: $draft.measurements)
+                if !draft.measurements.cleaned.isEmpty || !(draft.heightValue ?? "").isEmpty {
+                    Toggle("模卡公开尺寸", isOn: $draft.showMeasurements)
+                }
+            } header: {
+                Text("职业资料")
+            } footer: {
+                Text("发布需要职业名、常驻城市和商务邮箱。")
+            }
+
+            Section("作品") {
+                ForEach($draft.projects) { $project in
+                    NavigationLink {
+                        ProjectEditor(project: $project)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(project.title.cleaned.isEmpty ? "新项目" : project.title)
+                            Text("\(project.category.rawValue) · \(project.photos.count) 张")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { indices in
+                    draft.projects.remove(atOffsets: indices)
+                    if !draft.projects.contains(where: { $0.id == draft.coverProjectID }) {
+                        draft.coverProjectID = nil
+                    }
+                }
+                .onMove { draft.projects.move(fromOffsets: $0, toOffset: $1) }
+
+                Button("新增项目", systemImage: "plus") { draft.projects.append(Project()) }
+            }
+            Section("模卡工作室") {
+                Picker("当前模卡", selection: $active) {
+                    ForEach(editions) { Text($0.name).tag($0.id) }
+                }
+                if let i = editions.firstIndex(where: { $0.id == active }) {
+                    NavigationLink("选片、排序与版式") {
+                        EditionEditor(edition: $editions[i], projects: draft.projects)
+                    }
+                    Button("另存为新卡") {
+                        var copy = editions[i]
+                        copy.id = UUID()
+                        copy.name += " · 副本"
+                        editions.append(copy)
+                        active = copy.id
+                        save(publish: false)
+                    }
+                }
+                NavigationLink("浏览职业主页") { PortfolioPreview(profile: draft.publishedCopy()) }
+                if let published = store.state.releases?[active] {
+                    NavigationLink("分享已发布模卡") { CardDelivery(profile: published) }
+                }
+            }
+
+            Section {
+                if let error = store.loadError {
+                    Text(error).foregroundStyle(.red)
+                }
+                if let notice {
+                    Text(notice).font(.footnote)
+                }
+                Button("保存草稿") { save(publish: false) }
+                Button("预览模卡") {
+                    do { preview = try currentSnapshot(); showPreview = true }
+                    catch { notice = error.localizedDescription }
+                }
+                Button(store.state.published == nil ? "发布模卡" : "更新发布版本") {
+                    save(publish: true)
+                }
+                .fontWeight(.semibold)
+            } footer: {
+                Text("本机演示。发布版本用于机会投递，草稿单独保存。")
+            }
+        }
+        .navigationTitle("我的模卡")
+        .toolbar { EditButton() }
+        .onAppear {
+            guard !loaded else { return }
+            draft = store.state.draft
+            if let id = draft.coverProjectID, !draft.projects.contains(where: { $0.id == id }) {
+                draft.coverProjectID = nil
+            }
+            editions = store.state.editions ?? []
+            if editions.isEmpty {
+                var first = CardEdition()
+                for project in draft.projects where project.isPrivate != true {
+                    for image in project.photos {
+                        first.picks.append(CardPick(projectID: project.id, digest: image.photoKey))
+                    }
+                }
+                editions = [first]
+            }
+            active = store.state.activeEdition ?? editions[0].id
+            loaded = true
+        }
+        .onChange(of: phase) { _, phase in
+            if phase == .inactive, loaded { save(publish: false) }
+        }
+        .onDisappear { if loaded { save(publish: false) } }
+        .sheet(isPresented: $showPreview) {
+            NavigationStack {
+                PortfolioPreview(profile: preview)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showPreview = false } } }
+            }
+        }
+    }
+
+    private func currentSnapshot() throws -> ModelProfile {
+        guard let edition = editions.first(where: { $0.id == active }) else { throw CastingError("请选择模卡。") }
+        return try edition.snapshot(from: draft)
+    }
+
+    private func save(publish: Bool) {
+        do {
+            let release = publish ? try currentSnapshot() : nil
+            try store.saveStudio(draft, editions: editions, active: active, release: release)
+            notice = publish ? "模卡已发布，可前往机会页面申请。" : "草稿已保存。"
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+}
+
+struct ProjectEditor: View {
+    @Binding var project: Project
+    @State private var selections: [PhotosPickerItem] = []
+    @State private var importing = false
+    @State private var notice: String?
+
+    var body: some View {
+        Form {
+            Section("项目信息") {
+                TextField("项目名", text: $project.title)
+                TextField("品牌 / 客户（选填）", text: $project.brand)
+                TextField("本人角色", text: $project.role.text)
+                TextField("项目年份", text: $project.year.text).keyboardType(.numberPad)
+                TextField("团队署名", text: $project.credit.text)
+                TextField("公开出处 URL", text: $project.source.text).keyboardType(.URL)
+                TextField("风格标签", text: $project.tags.text)
+                Toggle("仅自己可见", isOn: $project.isPrivate.defaulting(false))
+                if project.category == .digitals {
+                    DatePicker("拍摄日期", selection: $project.takenOn.defaulting(Date.now), in: ...Date.now, displayedComponents: .date)
+                    if project.takenOn == nil { Button("记录为今天") { project.takenOn = .now } }
+                }
+                Picker("作品类型", selection: $project.category) {
+                    ForEach(PortfolioCategory.allCases) { Text($0.rawValue).tag($0) }
+                }
+            }
+            Section {
+                ForEach(project.photos.indices, id: \.self) { index in
+                    HStack(spacing: 14) {
+                        PhotoTile(bytes: project.photos[index], height: 75)
+                            .frame(width: 64)
+                        Text(index == 0 ? "封面" : "照片 \(index + 1)")
+                        Spacer()
+                        if index != 0 {
+                            Button("设为封面") {
+                                let photo = project.photos.remove(at: index)
+                                project.photos.insert(photo, at: 0)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(importing)
+                        }
+                    }
+                }
+                .onDelete { project.photos.remove(atOffsets: $0) }
+
+                if project.photos.count < 5 {
+                    PhotosPicker(
+                        selection: $selections,
+                        maxSelectionCount: 5 - project.photos.count,
+                        matching: .images
+                    ) {
+                        Label("从照片图库添加", systemImage: "photo.on.rectangle")
+                    }
+                    .disabled(importing)
+                }
+                if importing { ProgressView("正在导入照片…") }
+                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+            } header: {
+                Text("项目照片")
+            } footer: {
+                Text("每个项目最多 5 张。首图作为项目封面。")
+            }
+            .deleteDisabled(importing)
+        }
+        .navigationTitle("作品项目")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(importing)
+        .onChange(of: selections) { _, items in
+            guard !items.isEmpty, !importing else { return }
+            importing = true
+            Task {
+                var photos: [Data] = []
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let thumbnail = Self.thumbnail(data) {
+                        photos.append(thumbnail)
+                    }
+                }
+                project.photos.append(contentsOf: photos.prefix(max(0, 5 - project.photos.count)))
+                notice = photos.count == items.count ? nil : "部分照片无法读取，请重试。"
+                selections = []
+                importing = false
+            }
+        }
+    }
+
+    private static func thumbnail(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1400,
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.8)
+    }
+}
+
+struct PortfolioPreview: View {
+    var profile: ModelProfile
+    var featuredProjectID: UUID?
+    @State private var category: PortfolioCategory?
+    @State private var byYear = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if let name = profile.cardName { Text(name.uppercased()).font(.caption.weight(.bold)).tracking(2) }
+                if profile.layout != "项目精选卡", let cover = profile.coverProject?.photos.first {
+                    PhotoTile(bytes: cover, height: 280)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(profile.name.cleaned.isEmpty ? "职业名" : profile.name)
+                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                    Text(profile.city).foregroundStyle(.secondary)
+                    if !profile.bio.cleaned.isEmpty { Text(profile.bio) }
+                    if !profile.sizeLine.isEmpty {
+                        Text(profile.sizeLine).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+
+                if let email = profile.email, let url = URL(string: "mailto:" + email) {
+                    Link(email, destination: url)
+                }
+                if profile.layout == "经典双面卡", let order = profile.imageOrder {
+                    ScrollView(.horizontal) {
+                        HStack {
+                            ForEach(order) { item in
+                                if let project = profile.projects.first(where: { $0.id == item.projectID }), project.photos.indices.contains(item.index) {
+                                    NavigationLink {
+                                        ScrollView { ProjectPreview(project: project).padding() }
+                                    } label: { PhotoTile(bytes: project.photos[item.index], height: 160).frame(width: 120) }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let featuredProjectID,
+                   let featured = profile.projects.first(where: { $0.id == featuredProjectID }) {
+                    Text("申请精选作品").font(.headline)
+                    ProjectPreview(project: featured)
+                }
+
+                if !profile.projects.isEmpty {
+                    Picker("作品分类", selection: $category) {
+                        Text("全部").tag(nil as PortfolioCategory?)
+                        ForEach(PortfolioCategory.allCases.filter { kind in
+                            profile.projects.contains(where: { $0.category == kind })
+                        }) { Text($0.rawValue).tag(Optional($0)) }
+                    }
+                    .pickerStyle(.menu)
+
+                    Toggle("按经历年份排列", isOn: $byYear)
+                    let visible = profile.projects.filter { category == nil || $0.category == category }
+                    ForEach(byYear ? visible.sorted { ($0.year ?? "") > ($1.year ?? "") } : visible) {
+                        ProjectPreview(project: $0)
+                    }
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("模卡预览")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ProjectPreview: View {
+    let project: Project
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(project.title).font(.title3.weight(.semibold))
+            Text(project.byline)
+                .font(.subheadline).foregroundStyle(.secondary)
+            if let tags = project.tags, !tags.isEmpty { Text(tags).font(.caption) }
+            if let date = project.takenOn { Text(date.formatted(date: .abbreviated, time: .omitted)).font(.caption) }
+            if let raw = project.source, let url = URL(string: raw), ["https", "http"].contains(url.scheme ?? "") {
+                Link("查看作品出处", destination: url)
+            }
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(project.photos.indices, id: \.self) { index in
+                        PhotoTile(bytes: project.photos[index], height: 180).frame(width: 132)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PhotoTile: View {
+    let bytes: Data
+    let height: CGFloat
+
+    var body: some View {
+        Color(uiColor: .secondarySystemBackground)
+            .frame(height: height)
+            .overlay {
+                if let photo = UIImage(data: bytes) {
+                    Image(uiImage: photo).resizable().scaledToFill()
+                        .accessibilityLabel("作品照片")
+                }
+            }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private extension Binding where Value == String? {
+    var text: Binding<String> { defaulting("") }
+}
+
+private extension Binding {
+    func defaulting<T>(_ fallback: T) -> Binding<T> where Value == T? {
+        Binding<T>(get: { wrappedValue ?? fallback }, set: { wrappedValue = $0 })
+    }
+}
+
+private extension Data {
+    var photoKey: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
+
+    func cropped(_ focus: String) -> Data {
+        guard focus != "原图", let image = UIImage(data: self)?.cgImage else { return self }
+        let side = CGFloat(Swift.min(image.width, image.height))
+        let offset: CGFloat = focus == "居中" ? 0.5 : (focus == "靠前" ? 0 : 1)
+        let rect = CGRect(x: (CGFloat(image.width) - side) * offset,
+                          y: (CGFloat(image.height) - side) * offset, width: side, height: side)
+        guard let crop = image.cropping(to: rect) else { return self }
+        return UIImage(cgImage: crop).jpegData(compressionQuality: 0.9) ?? self
+    }
+}
+
+private struct EditionEditor: View {
+    @Binding var edition: CardEdition
+    let projects: [Project]
+
+    var body: some View {
+        List {
+            Section("模卡设置") {
+                TextField("模卡名称", text: $edition.name)
+                Toggle("显示已授权公开的尺寸", isOn: $edition.includeSizes.defaulting(true))
+                Picker("版式", selection: $edition.layout) {
+                    Text("经典双面卡").tag("经典双面卡")
+                    Text("项目精选卡").tag("项目精选卡")
+                }
+            }
+            Section("已选照片 · 首张作为主图") {
+                ForEach($edition.picks) { $pick in
+                    let project = projects.first { $0.id == pick.projectID }
+                    HStack {
+                        if let photo = project?.photos.first(where: { $0.photoKey == pick.digest }) {
+                            PhotoTile(bytes: photo.cropped(pick.focus), height: 70).frame(width: 56)
+                        }
+                        VStack(alignment: .leading) {
+                            Text(project?.title ?? "项目已移除")
+                            Picker("裁切", selection: $pick.focus) {
+                                ForEach(["原图", "靠前", "居中", "靠后"], id: \.self) { Text($0) }
+                            }
+                        }
+                    }
+                }
+                .onMove { edition.picks.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { edition.picks.remove(atOffsets: $0) }
+            }
+            ForEach(projects.filter { $0.isPrivate != true }) { project in
+                Section(project.title) {
+                    ForEach(project.photos.indices, id: \.self) { index in
+                        let data = project.photos[index]
+                        let key = data.photoKey
+                        Button {
+                            edition.picks.append(CardPick(projectID: project.id, digest: key))
+                        } label: {
+                            HStack { PhotoTile(bytes: data, height: 66).frame(width: 56); Text("添加照片 \(index + 1)") }
+                        }
+                        .disabled(edition.picks.contains { $0.projectID == project.id && $0.digest == key })
+                    }
+                }
+            }
+        }
+        .toolbar { EditButton() }
+        .navigationTitle("编辑模卡")
+    }
+}
+
+private extension CardEdition {
+    func snapshot(from draft: ModelProfile) throws -> ModelProfile {
+        guard !name.cleaned.isEmpty, !picks.isEmpty else { throw CastingError("请为模卡命名并选择照片。") }
+        var permitted = draft
+        if includeSizes == false { permitted.showMeasurements = false; permitted.showShoes = false }
+        var card = permitted.publishedCopy()
+        card.projects = []
+        card.imageOrder = []
+        for pick in picks {
+            guard let original = draft.projects.first(where: { $0.id == pick.projectID && $0.isPrivate != true }),
+                  let bytes = original.photos.first(where: { $0.photoKey == pick.digest }) else {
+                throw CastingError("选片包含私密或已移除的照片，请在编辑器中移除。")
+            }
+            guard !(original.role ?? "").cleaned.isEmpty, !(original.year ?? "").cleaned.isEmpty else {
+                throw CastingError("请为「\(original.title)」填写本人角色与项目年份。")
+            }
+            if !card.projects.contains(where: { $0.id == original.id }) {
+                var entry = original
+                entry.photos = []
+                card.projects.append(entry)
+            }
+            guard let i = card.projects.firstIndex(where: { $0.id == original.id }) else { continue }
+            card.imageOrder?.append(PublishedPhoto(id: pick.id, projectID: original.id, index: card.projects[i].photos.count))
+            card.projects[i].photos.append(bytes.cropped(pick.focus))
+        }
+        var validation = draft
+        validation.projects = card.projects
+        if let error = validation.publicationError { throw CastingError(error) }
+        card.cardName = name.cleaned
+        card.layout = layout
+        card.coverProjectID = picks.first?.projectID
+        card.issued = .now
+        return card
+    }
+
+}
+
+struct PortfolioHome: View {
+    @EnvironmentObject private var store: CastingStore
+    @State private var selectedID: UUID?
+
+    private var featured: ModelProfile? {
+        selectedID.flatMap { store.state.releases?[$0] } ?? store.state.published
+    }
+
+    var body: some View {
+        Group {
+            if let featured {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let photo = featured.coverProject?.photos.first {
+                            PhotoTile(bytes: photo, height: 350)
+                        }
+                        Text(featured.name).font(.system(size: 40, weight: .medium, design: .serif))
+                        Text([featured.city, featured.cardName].compactMap { $0 }.joined(separator: " · "))
+                            .foregroundStyle(.secondary)
+                        if let editions = store.state.editions, editions.count > 1 {
+                            Picker("展示模卡", selection: $selectedID) {
+                                Text("最近发布").tag(nil as UUID?)
+                                ForEach(editions.filter { store.state.releases?[$0.id] != nil }) { edition in
+                                    Text(store.state.releases?[edition.id]?.cardName ?? edition.name).tag(Optional(edition.id))
+                                }
+                            }
+                        }
+                        HStack {
+                            NavigationLink("查看模卡") { PortfolioPreview(profile: featured) }.buttonStyle(.borderedProminent)
+                            if featured.issued != nil {
+                                NavigationLink("分享") { CardDelivery(profile: featured) }.buttonStyle(.bordered)
+                            }
+                        }
+                        Divider()
+                        Text("精选经历").font(.title2.weight(.medium))
+                        ForEach(featured.projects) { project in
+                            NavigationLink {
+                                ScrollView { ProjectPreview(project: project).padding() }.navigationTitle(project.title)
+                            } label: {
+                                HStack {
+                                    if let first = project.photos.first { PhotoTile(bytes: first, height: 82).frame(width: 70) }
+                                    VStack(alignment: .leading) {
+                                        Text(project.title).font(.headline)
+                                        Text(project.byline).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }.padding()
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("制作第一张职业模卡", systemImage: "photo.on.rectangle.angled")
+                } description: {
+                    Text("选一组代表作，写下你的角色和合作经历。")
+                } actions: {
+                    NavigationLink("进入模卡工作室") { PortfolioScreen() }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .navigationTitle("作品主页")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink("工作室") { PortfolioScreen() }
+            }
+        }
+    }
+}
