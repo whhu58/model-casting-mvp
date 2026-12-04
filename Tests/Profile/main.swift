@@ -56,3 +56,21 @@ do {
     _ = try post.checked()
     preconditionFailure("Reversed dates accepted")
 } catch is CastingError {}
+
+var preferences = CastingPreferences()
+preferences.categories = [.campaign]
+preferences.city = "Boston"
+casting.city = "Boston, MA"
+casting.remote = false
+precondition(preferences.matches(casting))
+preferences.remoteOnly = true
+precondition(!preferences.matches(casting))
+var matchingProfile = ModelProfile()
+matchingProfile.city = "Boston"
+var matchingProject = Project()
+matchingProject.category = .campaign
+matchingProject.photos = [Data([1])]
+matchingProfile.projects = [matchingProject]
+precondition(matchingProfile.castingMatchReasons(casting).count == 2)
+matchingProfile.projects[0].isPrivate = true
+precondition(matchingProfile.castingMatchReasons(casting) == ["符合常驻城市"])

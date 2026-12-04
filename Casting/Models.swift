@@ -263,6 +263,8 @@ struct ModelPost: Identifiable, Codable {
         post.author = author.cleaned
         post.message = message.cleaned
         post.city = city.cleaned
+        post.availableFrom = availableFrom.map { calendar.startOfDay(for: $0) }
+        post.availableUntil = availableUntil.map { calendar.startOfDay(for: $0) }
         post.amount = amount.cleaned.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
         guard !post.author.isEmpty, post.author.count <= 100 else {
             throw CastingError("请输入 1–100 字的发布姓名。")
@@ -305,8 +307,41 @@ struct ModelPost: Identifiable, Codable {
     }
 }
 
+struct CastingPreferences: Codable {
+    var city = ""
+    var categories: Set<PortfolioCategory> = []
+    var paidOnly = false
+    var remoteOnly = false
+
+    var isSet: Bool {
+        !city.cleaned.isEmpty || !categories.isEmpty || paidOnly || remoteOnly
+    }
+
+    func matches(_ casting: Casting) -> Bool {
+        isSet &&
+        (city.cleaned.isEmpty || casting.city.localizedCaseInsensitiveContains(city.cleaned)) &&
+        (categories.isEmpty || categories.contains(casting.category)) &&
+        (!paidOnly || casting.compensation == .paid) &&
+        (!remoteOnly || casting.remote)
+    }
+}
+
+extension ModelProfile {
+    func castingMatchReasons(_ casting: Casting) -> [String] {
+        var reasons = [String]()
+        if projects.contains(where: { $0.isPrivate != true && $0.category == casting.category && !$0.photos.isEmpty }) {
+            reasons.append("作品含" + casting.category.rawValue)
+        }
+        if !casting.remote, !city.cleaned.isEmpty, casting.city.localizedCaseInsensitiveContains(city.cleaned) {
+            reasons.append("符合常驻城市")
+        }
+        return reasons
+    }
+}
+
 struct CastingState: Codable {
     var posts: [ModelPost]?
+    var castingPreferences: CastingPreferences?
     var draft = ModelProfile()
     var published: ModelProfile?
     var castings: [Casting] = [.example]

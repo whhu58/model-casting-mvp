@@ -5,6 +5,19 @@ struct OpportunitiesScreen: View {
     @State private var city: String
     @State private var matchPost: Bool
     private let post: ModelPost?
+    @State private var editingPreferences = false
+
+    private var preferences: CastingPreferences { store.state.castingPreferences ?? CastingPreferences() }
+
+    private var preferenceMatches: [Casting] {
+        store.state.castings.filter { $0.acceptsApplications && preferences.matches($0) }
+    }
+
+    private var profileMatches: [Casting] {
+        guard let profile = store.state.published else { return [] }
+        return store.state.castings.filter { $0.acceptsApplications && !profile.castingMatchReasons($0).isEmpty }
+            .sorted { profile.castingMatchReasons($0).count > profile.castingMatchReasons($1).count }
+    }
 
     init(post: ModelPost? = nil) {
         self.post = post
@@ -26,6 +39,23 @@ struct OpportunitiesScreen: View {
 
     var body: some View {
         List {
+            if post == nil && city.cleaned.isEmpty && !paidOnly && category == nil {
+                Section("按你的偏好推荐") {
+                    Button("设置接拍偏好", systemImage: "slider.horizontal.3") { editingPreferences = true }
+                    if preferences.isSet && preferenceMatches.isEmpty {
+                        Text("暂无符合偏好的开放机会。").foregroundStyle(.secondary)
+                    }
+                    recommendationRows(preferenceMatches, profile: nil)
+                }
+                Section("与你的模卡匹配") {
+                    if store.state.published == nil {
+                        Text("发布模卡后，会按公开作品类型和常驻城市推荐机会。").foregroundStyle(.secondary)
+                    } else if profileMatches.isEmpty {
+                        Text("暂无与公开作品类型或城市匹配的开放机会。").foregroundStyle(.secondary)
+                    }
+                    recommendationRows(profileMatches, profile: store.state.published)
+                }
+            }
             Section {
                 if post != nil { Toggle("按动态的档期与类型筛选", isOn: $matchPost) }
                 Toggle("仅付费项目", isOn: $paidOnly)
@@ -49,6 +79,70 @@ struct OpportunitiesScreen: View {
         }
         .searchable(text: $city, prompt: "按城市筛选")
         .navigationTitle("机会")
+        .sheet(isPresented: $editingPreferences) { PreferencesEditor(draft: preferences) }
+    }
+
+    @ViewBuilder
+    private func recommendationRows(_ matches: [Casting], profile: ModelProfile?) -> some View {
+        ForEach(matches.prefix(3)) { casting in recommendationRow(casting, profile: profile) }
+        if matches.count > 3 {
+            NavigationLink("查看全部 \(matches.count) 条") {
+                List(matches) { casting in recommendationRow(casting, profile: profile) }
+                    .navigationTitle(profile == nil ? "按偏好推荐" : "模卡匹配")
+            }
+        }
+    }
+
+    private func recommendationRow(_ casting: Casting, profile: ModelProfile?) -> some View {
+        NavigationLink {
+            CastingDetailScreen(castingID: casting.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                CastingRow(casting: casting)
+                if let profile {
+                    Text(profile.castingMatchReasons(casting).joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct PreferencesEditor: View {
+    @EnvironmentObject private var store: CastingStore
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: CastingPreferences
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("地点与报酬") {
+                    TextField("意向城市（选填）", text: $draft.city)
+                    Toggle("仅付费项目", isOn: $draft.paidOnly)
+                    Toggle("仅远程项目", isOn: $draft.remoteOnly)
+                }
+                Section("拍摄类型（选填，可多选）") {
+                    ForEach(PortfolioCategory.allCases) { kind in
+                        Toggle(kind.rawValue, isOn: Binding(
+                            get: { draft.categories.contains(kind) },
+                            set: { if $0 { draft.categories.insert(kind) } else { draft.categories.remove(kind) } }
+                        ))
+                    }
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("接拍偏好")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        do { try store.savePreferences(draft); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }
+            }
+        }
     }
 }
 

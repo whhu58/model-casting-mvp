@@ -2,6 +2,8 @@
 import base64
 import binascii
 import hmac
+import hashlib
+import math
 import json
 import os
 import re
@@ -9,7 +11,7 @@ import secrets
 import sqlite3
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 DATABASE = os.environ.get("CARD_DB", "cards.sqlite3")
 LIMIT = 24 * 1024 * 1024
@@ -50,6 +52,45 @@ def page(card):
 <main class="{mode}">{''.join(figures)}</main><footer><a href="mailto:{email}">{email}</a><p>{date}</p></footer></html>""".encode()
 
 
+def feed_post(post):
+    fields = {"id": 36, "author": 100, "message": 1000, "city": 100, "amount": 40,
+              "kind": 12, "currency": 3, "rateUnit": 8}
+    clean = {key: post[key] for key in fields}
+    if any(not isinstance(clean[key], str) or len(clean[key]) > limit for key, limit in fields.items()):
+        raise ValueError("Invalid text")
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", clean["id"]) or not clean["author"].strip():
+        raise ValueError("Invalid post")
+    kinds = ("职业动态", "城市档期", "寻找拍摄")
+    if clean["kind"] not in kinds:
+        raise ValueError("Invalid kind")
+    categories = post["categories"]
+    if not isinstance(categories, list) or len(categories) > 7 or any(
+        category not in ("品牌广告", "杂志 / Editorial", "Lookbook", "电商", "Digitals", "秀场", "创意 / Test")
+        for category in categories
+    ):
+        raise ValueError("Invalid categories")
+    clean["categories"] = categories
+    for key in ("createdAt", "availableFrom", "availableUntil"):
+        value = post.get(key)
+        if value is None and key != "createdAt":
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > 10**11:
+            raise ValueError("Invalid date")
+        clean[key] = value
+    if clean["currency"] not in ("USD", "CNY", "EUR") or clean["rateUnit"] not in ("小时", "半天", "天", "项目"):
+        raise ValueError("Invalid rate unit")
+    kind = clean["kind"]
+    if kind == kinds[0] and not clean["message"].strip() or kind != kinds[0] and not clean["city"].strip():
+        raise ValueError("Missing content")
+    if kind == kinds[2] and not categories:
+        raise ValueError("Missing categories")
+    if clean["amount"] and (not re.fullmatch(r"[0-9]+(?:[.][0-9]{1,2})?", clean["amount"]) or float(clean["amount"]) <= 0):
+        raise ValueError("Invalid amount")
+    if clean.get("availableFrom", -math.inf) > clean.get("availableUntil", math.inf):
+        raise ValueError("Invalid date range")
+    return clean
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, payload=b"", mime="text/plain; charset=utf-8"):
         self.send_response(status)
@@ -66,7 +107,50 @@ class Handler(BaseHTTPRequestHandler):
         expected = "Bearer " + os.environ["CARD_TOKEN"]
         return hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected.encode())
 
+    def feed_owner(self):
+        key = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
+            return None
+        return hashlib.sha256(key.encode()).hexdigest()
+
+    def get_feed(self, query):
+        try:
+            cursor = int(parse_qs(query).get("before", [str(2**63 - 1)])[0])
+            if not 0 < cursor < 2**63:
+                return self.send(400)
+        except ValueError:
+            return self.send(400)
+        owner = self.feed_owner()
+        with sqlite3.connect(DATABASE) as db:
+            rows = db.execute(
+                "select seq, owner, body from feed where seq < ? order by seq desc limit 21", (cursor,)
+            ).fetchall()
+        response = {"posts": [{"post": json.loads(body), "owned": owner == author} for _, author, body in rows[:20]],
+                    "next": rows[19][0] if len(rows) > 20 else None}
+        self.send(200, json.dumps(response).encode(), "application/json")
+
+    def write_feed(self):
+        owner = self.feed_owner()
+        if not owner:
+            return self.send(401)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8192:
+                return self.send(413)
+            post = feed_post(json.loads(self.rfile.read(size)))
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return self.send(400)
+        with sqlite3.connect(DATABASE) as db:
+            changed = db.execute(
+                "insert into feed(post_id, owner, body) values(?,?,?) "
+                "on conflict(post_id) do update set body=excluded.body where owner=excluded.owner",
+                (post["id"], owner, json.dumps(post))
+            ).rowcount
+        self.send(204 if changed else 403)
+
     def do_POST(self):
+        if self.path == "/feed":
+            return self.write_feed() if os.getenv("ENABLE_FEED") == "1" else self.send(404)
         if self.path != "/cards":
             return self.send(404)
         if not self.authorized():
@@ -88,11 +172,24 @@ class Handler(BaseHTTPRequestHandler):
         return match.group(1) if match else ""
 
     def do_GET(self):
+        parts = urlsplit(self.path)
+        if parts.path == "/feed":
+            return self.get_feed(parts.query) if os.getenv("ENABLE_FEED") == "1" else self.send(404)
         with sqlite3.connect(DATABASE) as db:
             row = db.execute("select html from cards where id=?", (self.card_key(),)).fetchone()
         self.send(200, row[0], "text/html; charset=utf-8") if row else self.send(404)
 
     def do_DELETE(self):
+        match = re.fullmatch(r"/feed/([0-9a-fA-F-]{36})", self.path)
+        if match:
+            if os.getenv("ENABLE_FEED") != "1":
+                return self.send(404)
+            owner = self.feed_owner()
+            if not owner:
+                return self.send(401)
+            with sqlite3.connect(DATABASE) as db:
+                db.execute("delete from feed where post_id=? and owner=?", (match[1], owner))
+            return self.send(204)
         if not self.authorized():
             return self.send(401)
         with sqlite3.connect(DATABASE) as db:
@@ -100,9 +197,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send(204 if deleted else 404)
 
 
+def initialize():
+    with sqlite3.connect(DATABASE) as db:
+        db.execute("create table if not exists cards (id text primary key, html blob not null)")
+        db.execute("create table if not exists feed (seq integer primary key autoincrement, "
+                   "post_id text unique not null, owner text not null, body text not null)")
+
+
 if __name__ == "__main__":
     if not os.environ.get("CARD_TOKEN"):
         raise SystemExit("Set CARD_TOKEN before starting the publisher.")
-    with sqlite3.connect(DATABASE) as db:
-        db.execute("create table if not exists cards (id text primary key, html blob not null)")
+    initialize()
     ThreadingHTTPServer((os.getenv("CARD_HOST", "127.0.0.1"), int(os.getenv("PORT", "8000"))), Handler).serve_forever()

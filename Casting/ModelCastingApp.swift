@@ -101,6 +101,10 @@ final class CastingStore: ObservableObject {
         try changeState { $0.posts?.removeAll { $0.id == id } }
     }
 
+    func savePreferences(_ preferences: CastingPreferences) throws {
+        try changeState { $0.castingPreferences = preferences }
+    }
+
     func publishCasting(_ casting: Casting) throws {
         try changeState { state in
             if let error = casting.publicationError { throw CastingError(error) }
