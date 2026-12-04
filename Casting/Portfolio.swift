@@ -377,7 +377,7 @@ private extension Data {
 
     func cropped(_ focus: String) -> Data {
         guard focus != "原图", let image = UIImage(data: self)?.cgImage else { return self }
-        let side = CGFloat(min(image.width, image.height))
+        let side = CGFloat(Swift.min(image.width, image.height))
         let offset: CGFloat = focus == "居中" ? 0.5 : (focus == "靠前" ? 0 : 1)
         let rect = CGRect(x: (CGFloat(image.width) - side) * offset,
                           y: (CGFloat(image.height) - side) * offset, width: side, height: side)
