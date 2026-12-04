@@ -474,3 +474,75 @@ private extension CardEdition {
     }
 
 }
+
+struct PortfolioHome: View {
+    @EnvironmentObject private var store: CastingStore
+    @State private var selectedID: UUID?
+
+    private var featured: ModelProfile? {
+        selectedID.flatMap { store.state.releases?[$0] } ?? store.state.published
+    }
+
+    var body: some View {
+        Group {
+            if let featured {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let photo = featured.coverProject?.photos.first {
+                            PhotoTile(bytes: photo, height: 350)
+                        }
+                        Text(featured.name).font(.system(size: 40, weight: .medium, design: .serif))
+                        Text([featured.city, featured.cardName].compactMap { $0 }.joined(separator: " · "))
+                            .foregroundStyle(.secondary)
+                        if let editions = store.state.editions, editions.count > 1 {
+                            Picker("展示模卡", selection: $selectedID) {
+                                Text("最近发布").tag(nil as UUID?)
+                                ForEach(editions.filter { store.state.releases?[$0.id] != nil }) { edition in
+                                    Text(store.state.releases?[edition.id]?.cardName ?? edition.name).tag(Optional(edition.id))
+                                }
+                            }
+                        }
+                        HStack {
+                            NavigationLink("查看模卡") { PortfolioPreview(profile: featured) }.buttonStyle(.borderedProminent)
+                            if featured.issued != nil {
+                                NavigationLink("分享") { CardDelivery(profile: featured) }.buttonStyle(.bordered)
+                            }
+                        }
+                        Divider()
+                        Text("精选经历").font(.title2.weight(.medium))
+                        ForEach(featured.projects) { project in
+                            NavigationLink {
+                                ScrollView { ProjectPreview(project: project).padding() }.navigationTitle(project.title)
+                            } label: {
+                                HStack {
+                                    if let first = project.photos.first { PhotoTile(bytes: first, height: 82).frame(width: 70) }
+                                    VStack(alignment: .leading) {
+                                        Text(project.title).font(.headline)
+                                        Text(project.byline).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }.padding()
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("制作第一张职业模卡", systemImage: "photo.on.rectangle.angled")
+                } description: {
+                    Text("选一组代表作，写下你的角色和合作经历。")
+                } actions: {
+                    NavigationLink("进入模卡工作室") { PortfolioScreen() }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .navigationTitle("作品主页")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink("工作室") { PortfolioScreen() }
+            }
+        }
+    }
+}

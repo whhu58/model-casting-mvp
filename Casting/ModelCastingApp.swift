@@ -7,8 +7,8 @@ struct ModelCastingApp: App {
     var body: some Scene {
         WindowGroup {
             TabView {
-                NavigationStack { PortfolioScreen() }
-                    .tabItem { Label("模卡", systemImage: "person.crop.rectangle") }
+                NavigationStack { PortfolioHome() }
+                    .tabItem { Label("首页", systemImage: "rectangle.grid.1x2") }
                 NavigationStack { OpportunitiesScreen() }
                     .tabItem { Label("机会", systemImage: "rectangle.stack") }
                 NavigationStack { RecruiterScreen() }

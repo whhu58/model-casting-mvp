@@ -122,7 +122,7 @@ private struct CastingDetailScreen: View {
                         }
                         .fontWeight(.semibold)
                     } else {
-                        Text("先在「模卡」页发布你的模卡，再回来申请。")
+                        Text("先在首页的「工作室」发布你的模卡，再回来申请。")
                             .foregroundStyle(.secondary)
                     }
                 }
