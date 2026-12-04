@@ -30,7 +30,7 @@ private struct WorkspaceRoot: View {
         } else {
             TabView(selection: $tab) {
                 NavigationStack {
-                    PortfolioHome(openStudio: { tab = 2 })
+                    ModelFeed(openStudio: { tab = 2 })
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Menu {
@@ -82,6 +82,23 @@ final class CastingStore: ObservableObject {
                 state.releases = releases
             }
         }
+    }
+
+    func savePost(_ draft: ModelPost) throws {
+        let post = try draft.checked()
+        try changeState { state in
+            var posts = state.posts ?? []
+            if let index = posts.firstIndex(where: { $0.id == post.id }) {
+                posts[index] = post
+            } else {
+                posts.insert(post, at: 0)
+            }
+            state.posts = posts
+        }
+    }
+
+    func deletePost(_ id: UUID) throws {
+        try changeState { $0.posts?.removeAll { $0.id == id } }
     }
 
     func publishCasting(_ casting: Casting) throws {

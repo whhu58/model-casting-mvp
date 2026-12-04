@@ -32,3 +32,27 @@ p.shoeSystem = "unknown"
 precondition(p.publicationError != nil)
 let historical = try JSONDecoder().decode(ModelProfile.self, from: Data(#"{"name":"Old","city":"NY","bio":"","measurements":"","showMeasurements":false,"projects":[]}"#.utf8))
 precondition(historical.birthday == nil)
+
+let oldState = try JSONDecoder().decode(CastingState.self, from: Data(#"{"draft":{"name":"Old","city":"NY","bio":"","measurements":"","showMeasurements":false,"projects":[]},"castings":[],"applications":[]}"#.utf8))
+precondition(oldState.posts == nil)
+var post = ModelPost(kind: .casting, author: " Lin ", city: "  New York ", categories: [.editorial], amount: "800.50")
+let saved = try post.checked()
+precondition(saved.city == "New York" && saved.author == "Lin" && saved.formattedRate == "USD 800.50 / 天")
+var casting = Casting()
+casting.category = .editorial
+post.availableFrom = casting.shootDate
+post.availableUntil = casting.shootDate
+precondition(post.matches(casting))
+casting.category = .campaign
+precondition(!post.matches(casting))
+post.amount = "-3"
+do {
+    _ = try post.checked()
+    preconditionFailure("Negative quote accepted")
+} catch is CastingError {}
+post.amount = ""
+post.availableUntil = Calendar.current.date(byAdding: .day, value: -1, to: casting.shootDate)
+do {
+    _ = try post.checked()
+    preconditionFailure("Reversed dates accepted")
+} catch is CastingError {}

@@ -2,13 +2,22 @@ import SwiftUI
 
 struct OpportunitiesScreen: View {
     @EnvironmentObject private var store: CastingStore
-    @State private var city = ""
+    @State private var city: String
+    @State private var matchPost: Bool
+    private let post: ModelPost?
+
+    init(post: ModelPost? = nil) {
+        self.post = post
+        _city = State(initialValue: post?.city ?? "")
+        _matchPost = State(initialValue: post != nil)
+    }
     @State private var paidOnly = false
     @State private var category: PortfolioCategory?
 
     private var castings: [Casting] {
         store.state.castings.filter {
             $0.acceptsApplications &&
+            (!matchPost || post?.matches($0) != false) &&
             (!paidOnly || $0.compensation == .paid) &&
             (category == nil || $0.category == category) &&
             (city.cleaned.isEmpty || $0.city.localizedCaseInsensitiveContains(city.cleaned))
@@ -18,6 +27,7 @@ struct OpportunitiesScreen: View {
     var body: some View {
         List {
             Section {
+                if post != nil { Toggle("按动态的档期与类型筛选", isOn: $matchPost) }
                 Toggle("仅付费项目", isOn: $paidOnly)
                 Picker("项目类型", selection: $category) {
                     Text("全部").tag(nil as PortfolioCategory?)

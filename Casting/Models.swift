@@ -232,7 +232,81 @@ struct CastingApplication: Identifiable, Codable {
     var submittedAt = Date.now
 }
 
+enum ModelPostKind: String, CaseIterable, Codable, Identifiable {
+    case update = "职业动态"
+    case availability = "城市档期"
+    case casting = "寻找拍摄"
+
+    var id: Self { self }
+}
+
+struct ModelPost: Identifiable, Codable {
+    var id = UUID()
+    var kind: ModelPostKind = .update
+    var author = ""
+    var message = ""
+    var city = ""
+    var availableFrom: Date?
+    var availableUntil: Date?
+    var categories: Set<PortfolioCategory> = []
+    var amount = ""
+    var currency: Currency = .usd
+    var rateUnit: RateUnit = .day
+    var createdAt = Date.now
+
+    var formattedRate: String? {
+        amount.cleaned.isEmpty ? nil : "\(currency.rawValue) \(amount.cleaned) / \(rateUnit.rawValue)"
+    }
+
+    func checked(calendar: Calendar = .current) throws -> Self {
+        var post = self
+        post.author = author.cleaned
+        post.message = message.cleaned
+        post.city = city.cleaned
+        post.amount = amount.cleaned.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+        guard !post.author.isEmpty, post.author.count <= 100 else {
+            throw CastingError("请输入 1–100 字的发布姓名。")
+        }
+        guard post.message.count <= 1000 else { throw CastingError("正文最多 1000 字。") }
+        if kind == .update {
+            guard !post.message.isEmpty else { throw CastingError("请填写动态正文。") }
+            post.city = ""
+            post.availableFrom = nil
+            post.availableUntil = nil
+        } else {
+            guard !post.city.isEmpty, post.city.count <= 100 else {
+                throw CastingError("请输入 1–100 字的活动城市。")
+            }
+            if let start = post.availableFrom, let end = post.availableUntil,
+               calendar.compare(start, to: end, toGranularity: .day) == .orderedDescending {
+                throw CastingError("档期结束日不能早于开始日。")
+            }
+        }
+        if kind == .casting {
+            guard !categories.isEmpty else { throw CastingError("请至少选择一种拍摄类型。") }
+            if !post.amount.isEmpty {
+                guard post.amount.range(of: #"^[0-9]+([.][0-9]{1,2})?$"#, options: .regularExpression) != nil,
+                      let amount = Decimal(string: post.amount, locale: Locale(identifier: "en_US_POSIX")), amount > 0 else {
+                    throw CastingError("意向报价须为正数，最多两位小数。")
+                }
+            }
+        } else {
+            post.categories = []
+            post.amount = ""
+        }
+        return post
+    }
+
+    func matches(_ casting: Casting, calendar: Calendar = .current) -> Bool {
+        guard categories.isEmpty || categories.contains(casting.category) else { return false }
+        if let availableFrom, calendar.compare(casting.shootDate, to: availableFrom, toGranularity: .day) == .orderedAscending { return false }
+        if let availableUntil, calendar.compare(casting.shootDate, to: availableUntil, toGranularity: .day) == .orderedDescending { return false }
+        return true
+    }
+}
+
 struct CastingState: Codable {
+    var posts: [ModelPost]?
     var draft = ModelProfile()
     var published: ModelProfile?
     var castings: [Casting] = [.example]
