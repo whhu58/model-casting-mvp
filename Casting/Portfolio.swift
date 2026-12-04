@@ -568,6 +568,9 @@ struct PortfolioHome: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     NavigationLink("编辑资料与模卡") { PortfolioScreen() }
+                    NavigationLink("编辑头像") {
+                        CommunityAvatarEditor()
+                    }
                     NavigationLink("查看 JIN 示例") { SampleModelProfile() }
                 } label: {
                     Label("主页选项", systemImage: "ellipsis.circle")

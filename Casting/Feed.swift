@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct ModelFeed: View {
     let openStudio: () -> Void
@@ -50,6 +52,7 @@ private struct FeedEntry: Identifiable {
     let post: ModelPost
     let source: String
     let owned: Bool
+    var shared: FeedAPI.Page.Item? = nil
     var id: String { source + post.id.uuidString }
 }
 
@@ -68,6 +71,7 @@ private struct FeedTimeline: View {
     let origin: String
     @EnvironmentObject private var store: CastingStore
     @AppStorage("communityDeviceKey") private var deviceKey = ""
+    @AppStorage("communityAvatar") private var avatar = ""
     @State private var composer: PostEditing?
     @State private var pendingRemoval: FeedEntry?
     @State private var remote: [FeedEntry] = []
@@ -89,11 +93,16 @@ private struct FeedTimeline: View {
             LazyVStack(spacing: 14) {
                 composerCard
                 if let access {
-                    HStack(spacing: 16) {
-                        hubLink("收藏", icon: "bookmark", view: .saved, access: access)
-                        hubLink("关注", icon: "person.badge.plus", view: .following, access: access)
-                        hubLink("通知", icon: "bell", view: .notifications, access: access)
-                    }
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 18) {
+                            hubLink("收藏", icon: "bookmark", view: .saved, access: access)
+                            hubLink("关注", icon: "person.badge.plus", view: .following, access: access)
+                            hubLink("连接", icon: "person.2", view: .people, access: access)
+                            hubLink("私发", icon: "envelope", view: .inbox, access: access)
+                            hubLink("通知", icon: "bell", view: .notifications, access: access)
+                            hubLink("内容设置", icon: "line.3.horizontal.decrease", view: .settings, access: access)
+                        }.padding(.vertical, 6)
+                    }.scrollIndicators(.hidden)
                 }
                 if store.state.published == nil {
                     Button(store.state.editions == nil ? "建立我的第一张模卡" : "继续编辑模卡", action: openStudio)
@@ -112,6 +121,9 @@ private struct FeedTimeline: View {
                     ModelPostRow(
                         post: entry.post,
                         social: entry.source == "remote" ? access : nil,
+                        shared: entry.shared,
+                        avatar: entry.shared?.avatar ?? (entry.owned ? avatar : nil),
+                        refresh: { await load() },
                         label: entry.source == "demo" ? "示例动态" : entry.source == "local" ? "本机动态" : nil,
                         onEdit: entry.owned ? { composer = PostEditing(post: entry.post, intent: entry.source == "local" ? .local : .remote) } : nil,
                         onRemove: entry.owned ? { pendingRemoval = entry } : nil
@@ -141,7 +153,7 @@ private struct FeedTimeline: View {
                 if editing.intent == .remote, let api {
                     let profile = FeedProfile(name: draft.author.cleaned, city: store.state.published?.city ?? "",
                                               bio: store.state.published?.bio ?? "",
-                                              cardURL: attachCard ? publicCardLink ?? "" : "")
+                                              cardURL: attachCard ? publicCardLink ?? "" : "", avatar: avatar.isEmpty ? nil : avatar)
                     try await api.save(draft.checked(), profile: profile, key: key())
                     await load()
                 } else {
@@ -232,7 +244,7 @@ private struct FeedTimeline: View {
         defer { loading = false }
         do {
             let page = try await api.list(before: before, key: key())
-            let next = page.posts.map { FeedEntry(post: $0.post, source: "remote", owned: $0.owned) }
+            let next = page.posts.map { FeedEntry(post: $0.post, source: "remote", owned: $0.owned, shared: $0) }
             if before == nil { remote = next }
             else { remote += next }
             cursor = page.next
@@ -278,6 +290,10 @@ private struct FeedAPI {
         struct Item: Decodable {
             let post: ModelPost
             let owned: Bool
+            let avatar: String?
+            let reactions: [String: Int]?
+            let reaction: String?
+            let original: ModelPost?
         }
         let posts: [Item]
         let next: Int?
@@ -298,6 +314,7 @@ private struct FeedAPI {
         }
         var publicFields = ["name": profile.name, "city": profile.city, "bio": profile.bio]
         if !profile.cardURL.isEmpty { publicFields["cardURL"] = profile.cardURL }
+        if let avatar = profile.avatar { publicFields["avatar"] = avatar }
         payload["profile"] = publicFields
         _ = try await send(endpoint, method: "POST", key: key, body: JSONSerialization.data(withJSONObject: payload))
     }
@@ -312,6 +329,10 @@ private struct FeedAPI {
     func collection<T: Decodable>(_ type: T.Type, view: String, key: String) async throws -> T {
         let url = social.appending(queryItems: [URLQueryItem(name: "view", value: view)])
         return try JSONDecoder().decode(type, from: await send(url, method: "GET", key: key))
+    }
+
+    func manage(_ action: SocialAction, key: String) async throws {
+        _ = try await send(social, method: "POST", key: key, body: JSONEncoder().encode(action))
     }
 
     func act(_ id: UUID, key: String, action: SocialAction) async throws {
@@ -342,6 +363,12 @@ private struct FeedAPI {
 private struct ModelPostRow: View {
     let post: ModelPost
     let social: SocialAccess?
+    let shared: FeedAPI.Page.Item?
+    let avatar: String?
+    let refresh: () async -> Void
+    @State private var actionSheet: SharePostSheet.Mode?
+    @State private var actionError: String?
+    @State private var acting = false
     let label: String?
     let onEdit: (() -> Void)?
     let onRemove: (() -> Void)?
@@ -354,11 +381,10 @@ private struct ModelPostRow: View {
                         NavigationLink {
                             SocialPostScreen(postID: post.id, title: post.author, access: social)
                         } label: {
-                            Label(post.author, systemImage: "person.crop.circle").font(.headline)
-                        }
-                        .buttonStyle(.plain)
+                            authorHeader
+                        }.buttonStyle(.plain)
                     } else {
-                        Text(post.author).font(.headline)
+                        authorHeader
                     }
                     Text(post.createdAt, style: .relative).font(.caption).foregroundStyle(.secondary)
                 }
@@ -389,13 +415,63 @@ private struct ModelPostRow: View {
                     .font(.subheadline)
             }
             if let rate = post.formattedRate { Label("意向报价 \(rate)", systemImage: "banknote").font(.subheadline) }
-            if let social {
-                NavigationLink {
-                    SocialPostScreen(postID: post.id, title: post.author, access: social)
-                } label: {
-                    Label("评论与收藏", systemImage: "bubble.left.and.text.bubble.right")
+            if let original = shared?.original {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("转发自 " + original.author).font(.caption.weight(.semibold))
+                    Text(original.message.isEmpty ? original.kind.rawValue : original.message).lineLimit(3)
+                    NavigationLink("查看原帖") {
+                        if let social { SocialPostScreen(postID: original.id, title: original.author, access: social) }
+                    }
                 }
-                .font(.subheadline)
+                .padding(10)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+            }
+            if let social {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 14) {
+                        Menu {
+                            ForEach(Reaction.allCases) { item in
+                                Button(item.title, systemImage: item.icon) {
+                                    Task { await act(SocialAction(action: "react", reaction: shared?.reaction == item.rawValue ? nil : item.rawValue), social: social) }
+                                }
+                            }
+                        } label: {
+                            let current = shared?.reaction.flatMap(Reaction.init(rawValue:))
+                            let count = shared?.reactions?.values.reduce(0, +) ?? 0
+                            Label((current?.title ?? "表态") + (count > 0 ? " \(count)" : ""), systemImage: current?.icon ?? "hand.thumbsup")
+                        }
+                        NavigationLink {
+                            SocialPostScreen(postID: post.id, title: post.author, access: social)
+                        } label: {
+                            Label("评论", systemImage: "bubble")
+                        }
+                        Button("转发", systemImage: "arrow.2.squarepath") { actionSheet = .repost }
+                        Button("私发", systemImage: "paperplane") { actionSheet = .send }
+                        Button("收藏", systemImage: "bookmark") {
+                            Task {
+                                do {
+                                    let details = try await social.api.details(post.id, key: social.key)
+                                    await act(SocialAction(action: "save", enabled: !details.saved), social: social)
+                                } catch { actionError = error.localizedDescription }
+                            }
+                        }
+                        Menu {
+                            Button("隐藏帖子", systemImage: "eye.slash") {
+                                Task { await act(SocialAction(action: "hide"), social: social) }
+                            }
+                            if shared?.owned == false {
+                                Button("屏蔽作者动态", systemImage: "person.slash") {
+                                    Task { await act(SocialAction(action: "mute"), social: social) }
+                                }
+                                Button("举报", systemImage: "flag") { actionSheet = .report }
+                            }
+                        } label: { Image(systemName: "ellipsis").accessibilityLabel("内容管理") }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.borderless)
+                    .disabled(acting)
+                    .padding(.vertical, 7)
+                }.scrollIndicators(.hidden)
             }
             if post.kind != .update {
                 NavigationLink("查看符合条件的机会") { OpportunitiesScreen(post: post) }
@@ -403,6 +479,32 @@ private struct ModelPostRow: View {
             }
         }
         .padding(.vertical, 6)
+        .sheet(item: $actionSheet) { mode in
+            if let social {
+                SharePostSheet(mode: mode, post: post, access: social, refresh: refresh)
+            }
+        }
+        .alert("帖子操作", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
+            Button("好") { actionError = nil }
+        } message: { Text(actionError ?? "") }
+    }
+
+    private var authorHeader: some View {
+        HStack {
+            CommunityAvatar(name: post.author, encoded: avatar)
+            Text(post.author).font(.headline)
+        }
+    }
+
+    private func act(_ action: SocialAction, social: SocialAccess) async {
+        guard !acting else { return }
+        acting = true
+        defer { acting = false }
+        do {
+            try await social.api.act(post.id, key: social.key, action: action)
+            if action.action == "save" { actionError = action.enabled == true ? "已收藏。" : "已取消收藏。" }
+            await refresh()
+        } catch { actionError = error.localizedDescription }
     }
 }
 
@@ -498,6 +600,7 @@ private struct FeedProfile: Codable {
     let city: String
     let bio: String
     let cardURL: String
+    let avatar: String?
 }
 
 private struct SocialAccess {
@@ -518,6 +621,7 @@ private struct SocialDetails: Decodable {
     let own: Bool
     let saved: Bool
     let following: Bool
+    let relationship: String?
     let replies: [SocialReply]
 }
 
@@ -527,6 +631,9 @@ private struct SocialAction: Encodable {
     var author: String?
     var message: String?
     var parent: Int?
+    var reaction: String?
+    var peer: String?
+    var avatar: String?
 }
 
 private struct SocialNotice: Identifiable, Decodable {
@@ -551,7 +658,10 @@ private struct SocialPostScreen: View {
         List {
             if let details {
                 Section("作者主页") {
-                    Text(details.profile.name).font(.title2.weight(.semibold))
+                    HStack {
+                        CommunityAvatar(name: details.profile.name, encoded: details.profile.avatar, size: 60)
+                        Text(details.profile.name).font(.title2.weight(.semibold))
+                    }
                     if !details.profile.city.isEmpty { Text(details.profile.city).foregroundStyle(.secondary) }
                     if !details.profile.bio.isEmpty { Text(details.profile.bio) }
                     if let url = URL(string: details.profile.cardURL), ["http", "https"].contains(url.scheme ?? "") {
@@ -560,6 +670,14 @@ private struct SocialPostScreen: View {
                     if !details.own {
                         Button(details.following ? "取消关注" : "关注作者") {
                             Task { await apply(SocialAction(action: "follow", enabled: !details.following)) }
+                        }
+                    }
+                    if !details.own {
+                        if let state = details.relationship {
+                            Text(state == "connected" ? "已连接" : state == "incoming" ? "对方已邀请你 · 在「连接」中处理" : "连接邀请已发送")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Button("请求连接") { Task { await apply(SocialAction(action: "connect", author: author.cleaned)) } }
                         }
                     }
                     Button(details.saved ? "取消收藏" : "收藏帖子") {
@@ -628,12 +746,15 @@ private struct SocialPostScreen: View {
 
 private struct SocialHub: View {
     enum Kind: String {
-        case saved, following, notifications
+        case saved, following, notifications, people, inbox, settings
         var title: String {
             switch self {
             case .saved: "收藏的帖子"
             case .following: "关注动态"
             case .notifications: "互动通知"
+            case .people: "职业连接"
+            case .inbox: "私发帖子"
+            case .settings: "内容设置"
             }
         }
         var empty: String {
@@ -641,6 +762,9 @@ private struct SocialHub: View {
             case .saved: "还没有收藏帖子。"
             case .following: "关注作者后，他们的动态会出现在这里。"
             case .notifications: "新的评论和回复会出现在这里。"
+            case .people: "还没有连接或邀请。"
+            case .inbox: "还没有私发的帖子。"
+            case .settings: "没有已隐藏的帖子或屏蔽的作者。"
             }
         }
     }
@@ -649,6 +773,8 @@ private struct SocialHub: View {
     let access: SocialAccess
     @State private var items: [FeedAPI.Page.Item] = []
     @State private var notices: [SocialNotice] = []
+    @State private var people: [SocialPerson] = []
+    @State private var inbox: [DirectPost] = []
     @State private var error: String?
     @State private var loading = true
 
@@ -656,14 +782,54 @@ private struct SocialHub: View {
         List {
             if let error { Text(error).foregroundStyle(.secondary) }
             else if loading { ProgressView() }
-            else if items.isEmpty && notices.isEmpty { Text(kind.empty).foregroundStyle(.secondary) }
-            ForEach(items, id: \.post.id) { item in
+            else if items.isEmpty && notices.isEmpty && people.isEmpty && inbox.isEmpty { Text(kind.empty).foregroundStyle(.secondary) }
+            ForEach(people) { person in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(person.name).font(.headline)
+                    if kind == .settings {
+                        Button("恢复该作者动态") { Task { await manage("unmute", person) } }
+                    } else {
+                        Text(person.state == "connected" ? "已连接" : person.state == "incoming" ? "收到邀请" : "等待确认")
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            if person.state == "incoming" {
+                                Button("接受连接") { Task { await manage("accept", person) } }.buttonStyle(.borderless)
+                            }
+                            Button(person.state == "connected" ? "解除连接" : "移除邀请", role: .destructive) {
+                                Task { await manage("disconnect", person) }
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+            ForEach(inbox) { item in
                 NavigationLink {
-                    SocialPostScreen(postID: item.post.id, title: item.post.author, access: access)
+                    SocialPostScreen(postID: item.postID, title: item.author, access: access)
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.post.author).font(.headline)
-                        Text(item.post.message.isEmpty ? item.post.kind.rawValue : item.post.message).lineLimit(2)
+                    VStack(alignment: .leading) {
+                        Text(item.outgoing ? "发给 " + item.author : item.author + " 私发了帖子").font(.headline)
+                        if !item.message.isEmpty { Text(item.message) }
+                    }
+                }
+            }
+            ForEach(items, id: \.post.id) { item in
+                if kind == .settings {
+                    Button("恢复帖子 · " + item.post.author) {
+                        Task {
+                            do {
+                                try await access.api.act(item.post.id, key: access.key, action: SocialAction(action: "unhide"))
+                                await load()
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    }
+                } else {
+                    NavigationLink {
+                        SocialPostScreen(postID: item.post.id, title: item.post.author, access: access)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.post.author).font(.headline)
+                            Text(item.post.message.isEmpty ? item.post.kind.rawValue : item.post.message).lineLimit(2)
+                        }
                     }
                 }
             }
@@ -683,16 +849,230 @@ private struct SocialHub: View {
         .refreshable { await load() }
     }
 
+    private func manage(_ action: String, _ person: SocialPerson) async {
+        do {
+            try await access.api.manage(SocialAction(action: action, peer: person.id), key: access.key)
+            await load()
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func load() async {
         loading = true
         defer { loading = false }
         do {
             if kind == .notifications {
                 notices = try await access.api.collection([SocialNotice].self, view: kind.rawValue, key: access.key)
+            } else if kind == .people {
+                people = try await access.api.collection([SocialPerson].self, view: "people", key: access.key)
+            } else if kind == .inbox {
+                inbox = try await access.api.collection([DirectPost].self, view: "inbox", key: access.key)
+            } else if kind == .settings {
+                people = try await access.api.collection([SocialPerson].self, view: "muted", key: access.key)
+                items = try await access.api.collection([FeedAPI.Page.Item].self, view: "hidden", key: access.key)
             } else {
                 items = try await access.api.collection([FeedAPI.Page.Item].self, view: kind.rawValue, key: access.key)
             }
             error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+private enum Reaction: String, CaseIterable, Identifiable {
+    case like, celebrate, support
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .like: "点赞"
+        case .celebrate: "庆祝"
+        case .support: "支持"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .like: "hand.thumbsup"
+        case .celebrate: "party.popper"
+        case .support: "heart"
+        }
+    }
+}
+
+private struct SocialPerson: Identifiable, Decodable {
+    let id: String
+    let name: String
+    let state: String
+}
+
+private struct DirectPost: Identifiable, Decodable {
+    let id: Int
+    let author: String
+    let outgoing: Bool
+    let postID: UUID
+    let message: String
+}
+
+struct CommunityAvatar: View {
+    let name: String
+    let encoded: String?
+    var size: CGFloat = 36
+
+    var body: some View {
+        Group {
+            if let encoded, let bytes = Data(base64Encoded: encoded), let image = UIImage(data: bytes) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Circle().fill(Color.accentColor.opacity(0.14))
+                    Text(name.cleaned.first.map { String($0).uppercased() } ?? "我")
+                        .font(.system(size: size * 0.4, weight: .semibold))
+                        .foregroundStyle(.tint)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+}
+
+struct CommunityAvatarEditor: View {
+    @EnvironmentObject private var store: CastingStore
+    @AppStorage("communityAvatar") private var avatar = ""
+    @AppStorage("communityFeedOrigin") private var origin = ""
+    @AppStorage("communityDeviceKey") private var key = ""
+    @State private var selection: PhotosPickerItem?
+    @State private var error: String?
+    @State private var saving = false
+
+    private var name: String { (store.state.published ?? store.state.draft).name }
+
+    var body: some View {
+        Form {
+            CommunityAvatar(name: name, encoded: avatar, size: 82)
+                .frame(maxWidth: .infinity)
+            PhotosPicker("从相册选择头像", selection: $selection, matching: .images)
+            if !avatar.isEmpty {
+                Button("移除头像", role: .destructive) { Task { await save("") } }
+            }
+            if let error { Text(error).foregroundStyle(.secondary) }
+        }
+        .disabled(saving)
+        .navigationTitle("头像")
+        .onChange(of: selection) { _, item in
+            guard let item else { return }
+            Task {
+                guard let bytes = try? await item.loadTransferable(type: Data.self),
+                      let photo = UIImage(data: bytes), photo.size.width > 0, photo.size.height > 0 else {
+                    error = "无法读取这张照片。"
+                    selection = nil
+                    return
+                }
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let size = CGSize(width: 80, height: 80)
+                let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    let zoom = max(size.width / photo.size.width, size.height / photo.size.height)
+                    let w = photo.size.width * zoom
+                    let h = photo.size.height * zoom
+                    photo.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+                }
+                if let data = image.jpegData(compressionQuality: 0.55) { await save(data.base64EncodedString()) }
+                selection = nil
+            }
+        }
+    }
+
+    private func save(_ value: String) async {
+        saving = true
+        defer { saving = false }
+        do {
+            if let api = FeedAPI(origin: origin) {
+                if key.isEmpty {
+                    key = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+                }
+                try await api.manage(SocialAction(action: "avatar", author: name, avatar: value), key: key)
+            }
+            avatar = value
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct SharePostSheet: View {
+    enum Mode: String, Identifiable {
+        case repost = "转发帖子"
+        case send = "私发给连接"
+        case report = "举报帖子"
+        var id: Self { self }
+    }
+
+    let mode: Mode
+    let post: ModelPost
+    let access: SocialAccess
+    let refresh: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var message = ""
+    @State private var reason = "垃圾内容"
+    @State private var peer = ""
+    @State private var people: [SocialPerson] = []
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if mode == .report {
+                    Picker("举报原因", selection: $reason) {
+                        ForEach(["垃圾内容", "骚扰", "虚假信息", "其他"], id: \.self) { Text($0) }
+                    }
+                    Text("提交后，这条帖子会从你的首页隐藏。").foregroundStyle(.secondary)
+                } else {
+                    if mode == .repost { TextField("发布姓名", text: $name) }
+                    if mode == .send {
+                        Picker("收件人", selection: $peer) {
+                            Text("选择一位已连接的用户").tag("")
+                            ForEach(people) { Text($0.name).tag($0.id) }
+                        }
+                        if people.isEmpty { Text("完成双向连接后可私发帖子。").foregroundStyle(.secondary) }
+                    }
+                    TextField("附言（选填）", text: $message, axis: .vertical)
+                }
+                if let error { Text(error).foregroundStyle(.secondary) }
+            }
+            .navigationTitle(mode.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认") { Task { await submit() } }
+                        .disabled(busy || (mode == .send && peer.isEmpty) || (mode == .repost && name.cleaned.isEmpty))
+                }
+            }
+            .task {
+                name = access.author
+                if mode == .send {
+                    do {
+                        people = try await access.api.collection([SocialPerson].self, view: "people", key: access.key)
+                            .filter { $0.state == "connected" }
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private func submit() async {
+        busy = true
+        defer { busy = false }
+        let action: SocialAction
+        switch mode {
+        case .repost: action = SocialAction(action: "repost", author: name.cleaned, message: message)
+        case .send: action = SocialAction(action: "send", message: message, peer: peer)
+        case .report: action = SocialAction(action: "report", message: reason)
+        }
+        do {
+            try await access.api.act(post.id, key: access.key, action: action)
+            await refresh()
+            dismiss()
         } catch { self.error = error.localizedDescription }
     }
 }

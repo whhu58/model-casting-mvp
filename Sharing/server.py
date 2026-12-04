@@ -9,6 +9,8 @@ import os
 import re
 import secrets
 import sqlite3
+import uuid
+import time
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -102,6 +104,10 @@ def public_profile(raw, name):
     link = urlsplit(profile["cardURL"])
     if link.scheme not in ("https", "http") or not link.hostname or link.username or link.password:
         profile["cardURL"] = ""
+    avatar = raw.get("avatar")
+    if isinstance(avatar, str) and len(avatar) <= 14000 and avatar:
+        if base64.b64decode(avatar, validate=True).startswith(b"\xff\xd8\xff"):
+            profile["avatar"] = avatar
     return profile
 
 
@@ -130,12 +136,60 @@ class Handler(BaseHTTPRequestHandler):
     def social_json(self, value):
         return self.send(200, json.dumps(value).encode(), "application/json")
 
+    def profile_for(self, db, owner, fallback):
+        row = db.execute("select body from profiles where owner=?", (owner,)).fetchone()
+        return json.loads(row[0]) if row else public_profile(None, fallback)
+
+    def feed_item(self, db, owner, author, body):
+        post = json.loads(body)
+        key = post["id"]
+        profile = self.profile_for(db, author, post["author"])
+        reactions = db.execute("select kind, count(*) from reactions where post_id=? group by kind", (key,)).fetchall()
+        mine = db.execute("select kind from reactions where post_id=? and owner=?", (key, owner)).fetchone()
+        original = None
+        if post.get("original"):
+            row = db.execute("select body from feed where post_id=?", (post["original"],)).fetchone()
+            if row:
+                original = json.loads(row[0])
+        return dict(post=post, owned=author == owner, avatar=profile.get("avatar"),
+                    reactions=dict(reactions), reaction=mine[0] if mine else None, original=original)
+
+    def people(self, db, owner):
+        rows = db.execute(
+            "select sender, recipient, accepted from connections where sender=? or recipient=?", (owner, owner)
+        ).fetchall()
+        result = []
+        for sender, recipient, accepted in rows:
+            peer = recipient if sender == owner else sender
+            profile = self.profile_for(db, peer, "社区成员")
+            state = "connected" if accepted else "outgoing" if sender == owner else "incoming"
+            result.append(dict(id=peer, name=profile["name"], state=state))
+        return result
+
     def get_social(self, path, query):
         owner = self.feed_owner()
         if not owner:
             return self.send(401)
         view = parse_qs(query).get("view", [""])[0]
         with sqlite3.connect(DATABASE) as db:
+            if path == "/social" and view == "people":
+                return self.social_json(self.people(db, owner))
+            if path == "/social" and view == "inbox":
+                rows = db.execute(
+                    "select id, sender, recipient, post_id, message from direct_posts "
+                    "where sender=? or recipient=? order by id desc limit 100", (owner, owner)
+                ).fetchall()
+                return self.social_json([
+                    dict(id=i, author=self.profile_for(db, r if s == owner else s, "社区成员")["name"],
+                         outgoing=s == owner, postID=p, message=m) for i,s,r,p,m in rows
+                ])
+            if path == "/social" and view == "muted":
+                rows = db.execute("select author from muted where owner=?", (owner,)).fetchall()
+                return self.social_json([dict(id=a, name=self.profile_for(db,a,"社区成员")["name"], state="") for a, in rows])
+            if path == "/social" and view == "hidden":
+                rows = db.execute("select feed.owner, feed.body from feed join hidden on hidden.post_id=feed.post_id "
+                                  "where hidden.owner=? order by feed.seq desc limit 100", (owner,)).fetchall()
+                return self.social_json([self.feed_item(db, owner, a, b) for a,b in rows])
             if path == "/social" and view == "notifications":
                 rows = db.execute(
                     "select reply.seq, reply.post_id, reply.author_name, reply.message from replies reply "
@@ -151,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
                 rows = db.execute(
                     "select feed.owner, feed.body from feed " + link + " order by feed.seq desc limit 100", (owner,)
                 ).fetchall()
-                return self.social_json([{"post": json.loads(body), "owned": owner == author} for author, body in rows])
+                return self.social_json([self.feed_item(db, owner, author, body) for author, body in rows])
             post = db.execute("select owner, body from feed where post_id=?", (path.removeprefix("/social/"),)).fetchone()
             if not post:
                 return self.send(404)
@@ -163,7 +217,9 @@ class Handler(BaseHTTPRequestHandler):
             ).fetchall()
             saved = db.execute("select 1 from saved where owner=? and post_id=?", (owner, post_id)).fetchone()
             following = db.execute("select 1 from follows where owner=? and author=?", (owner, author)).fetchone()
+            relation = next((p["state"] for p in self.people(db, owner) if p["id"] == author), None)
             return self.social_json({
+                "relationship": relation,
                 "profile": json.loads(profile[0]) if profile else public_profile(None, json.loads(body)["author"]),
                 "own": owner == author, "saved": bool(saved), "following": bool(following),
                 "replies": [dict(id=i, author=a, message=m, parent=p) for i,a,m,p in reversed(replies)]
@@ -198,6 +254,54 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute(sql, (owner, author))
                 else:
                     return self.send(400)
+            elif action == "react":
+                kind = data.get("reaction")
+                if kind is None:
+                    db.execute("delete from reactions where owner=? and post_id=?", (owner, post_id))
+                elif kind in ("like", "celebrate", "support"):
+                    db.execute("insert into reactions values (?,?,?) on conflict(owner,post_id) do update set kind=excluded.kind",
+                               (owner, post_id, kind))
+                else:
+                    return self.send(400)
+            elif action == "connect" and owner != author:
+                if not db.execute(
+                    "select 1 from connections where (sender=? and recipient=?) or (sender=? and recipient=?)",
+                    (owner, author, author, owner)
+                ).fetchone():
+                    db.execute("insert into connections values (?,?,0)", (owner, author))
+                    name = data.get("author")
+                    if isinstance(name, str) and 1 <= len(name.strip()) <= 100:
+                        db.execute("insert or ignore into profiles values(?,?)",
+                                   (owner, json.dumps(public_profile(None, name.strip()))))
+            elif action == "hide":
+                db.execute("insert or ignore into hidden values (?,?)", (owner, post_id))
+            elif action == "unhide":
+                db.execute("delete from hidden where owner=? and post_id=?", (owner, post_id))
+            elif action == "mute" and owner != author:
+                db.execute("insert or ignore into muted values (?,?)", (owner, author))
+            elif action == "report":
+                reason = data.get("message")
+                if reason not in ("垃圾内容", "骚扰", "虚假信息", "其他"):
+                    return self.send(400)
+                db.execute("insert or ignore into reports values (?,?,?)", (owner, post_id, reason))
+                db.execute("insert or ignore into hidden values (?,?)", (owner, post_id))
+            elif action == "repost":
+                name, message = data.get("author"), data.get("message", "")
+                if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100 or not isinstance(message, str) or len(message) > 1000:
+                    return self.send(400)
+                key = str(uuid.uuid4()).upper()
+                repost = dict(id=key, kind="职业动态", author=name.strip(), message=message.strip(), city="",
+                              amount="", currency="USD", rateUnit="天", categories=[],
+                              createdAt=time.time() - 978307200, original=post_id)
+                db.execute("insert into feed(post_id, owner, body) values (?,?,?)", (key, owner, json.dumps(repost)))
+            elif action == "send":
+                peer, message = data.get("peer"), data.get("message", "")
+                if not isinstance(peer, str) or not isinstance(message, str) or len(message) > 1000:
+                    return self.send(400)
+                if not any(p["id"] == peer and p["state"] == "connected" for p in self.people(db, owner)):
+                    return self.send(403)
+                db.execute("insert into direct_posts(sender, recipient, post_id, message) values (?,?,?,?)",
+                           (owner, peer, post_id, message.strip()))
             elif action == "reply":
                 name, message, parent = data.get("author"), data.get("message"), data.get("parent")
                 if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
@@ -214,6 +318,46 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400)
         return self.send(204)
 
+    def write_people(self):
+        owner = self.feed_owner()
+        if not owner:
+            return self.send(401)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8192:
+                return self.send(413)
+            data = json.loads(self.rfile.read(size))
+            peer, action = data.get("peer"), data["action"]
+            if action != "avatar" and (not isinstance(peer, str) or not re.fullmatch(r"[a-f0-9]{64}", peer)):
+                return self.send(400)
+        except (ValueError, TypeError, KeyError):
+            return self.send(400)
+        with sqlite3.connect(DATABASE) as db:
+            if action == "avatar":
+                name = data.get("author")
+                if not isinstance(name, str) or len(name) > 100:
+                    return self.send(400)
+                profile = self.profile_for(db, owner, name.strip() or "社区成员")
+                try:
+                    fields = public_profile(data, profile["name"])
+                except (TypeError, ValueError):
+                    return self.send(400)
+                profile["avatar"] = fields.get("avatar")
+                db.execute("insert into profiles values (?,?) on conflict(owner) do update set body=excluded.body",
+                           (owner, json.dumps(profile)))
+            elif action == "accept":
+                if not db.execute("update connections set accepted=1 where sender=? and recipient=?",
+                                  (peer, owner)).rowcount:
+                    return self.send(404)
+            elif action == "disconnect":
+                db.execute("delete from connections where (sender=? and recipient=?) or (sender=? and recipient=?)",
+                           (peer, owner, owner, peer))
+            elif action == "unmute":
+                db.execute("delete from muted where owner=? and author=?", (owner, peer))
+            else:
+                return self.send(400)
+        return self.send(204)
+
     def get_feed(self, query):
         try:
             cursor = int(parse_qs(query).get("before", [str(2**63 - 1)])[0])
@@ -224,10 +368,13 @@ class Handler(BaseHTTPRequestHandler):
         owner = self.feed_owner()
         with sqlite3.connect(DATABASE) as db:
             rows = db.execute(
-                "select seq, owner, body from feed where seq < ? order by seq desc limit 21", (cursor,)
+                "select seq, owner, body from feed where seq < ? "
+                "and not exists(select 1 from hidden where hidden.owner=? and hidden.post_id=feed.post_id) "
+                "and not exists(select 1 from muted where muted.owner=? and muted.author=feed.owner) "
+                "order by seq desc limit 21", (cursor, owner, owner)
             ).fetchall()
-        response = {"posts": [{"post": json.loads(body), "owned": owner == author} for _, author, body in rows[:20]],
-                    "next": rows[19][0] if len(rows) > 20 else None}
+            response = {"posts": [self.feed_item(db, owner, author, body) for _, author, body in rows[:20]],
+                        "next": rows[19][0] if len(rows) > 20 else None}
         self.send(200, json.dumps(response).encode(), "application/json")
 
     def write_feed(self):
@@ -236,7 +383,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 8192:
+            if not 0 < size <= 24576:
                 return self.send(413)
             raw = json.loads(self.rfile.read(size))
             post = feed_post(raw)
@@ -244,6 +391,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError, OverflowError):
             return self.send(400)
         with sqlite3.connect(DATABASE) as db:
+            db.execute("begin immediate")
+            previous_post = db.execute("select body from feed where post_id=? and owner=?", (post["id"], owner)).fetchone()
+            if previous_post:
+                original = json.loads(previous_post[0]).get("original")
+                if original:
+                    post["original"] = original
             changed = db.execute(
                 "insert into feed(post_id, owner, body) values(?,?,?) "
                 "on conflict(post_id) do update set body=excluded.body where owner=excluded.owner",
@@ -254,11 +407,17 @@ class Handler(BaseHTTPRequestHandler):
                     previous = db.execute("select body from profiles where owner=?", (owner,)).fetchone()
                     if previous:
                         profile["cardURL"] = json.loads(previous[0])["cardURL"]
+                if "avatar" not in raw["profile"]:
+                    previous = db.execute("select body from profiles where owner=?", (owner,)).fetchone()
+                    if previous:
+                        profile["avatar"] = json.loads(previous[0]).get("avatar")
                 db.execute("insert into profiles values (?,?) on conflict(owner) do update set body=excluded.body",
                            (owner, json.dumps(profile)))
         self.send(204 if changed else 403)
 
     def do_POST(self):
+        if self.path == "/social":
+            return self.write_people() if os.getenv("ENABLE_FEED") == "1" else self.send(404)
         match = re.fullmatch(r"/social/([0-9a-fA-F-]{36})", self.path)
         if match:
             return self.write_social(match[1]) if os.getenv("ENABLE_FEED") == "1" else self.send(404)
@@ -307,6 +466,9 @@ class Handler(BaseHTTPRequestHandler):
                 if deleted:
                     db.execute("delete from replies where post_id=?", (match[1],))
                     db.execute("delete from saved where post_id=?", (match[1],))
+                    db.execute("delete from reactions where post_id=?", (match[1],))
+                    db.execute("delete from hidden where post_id=?", (match[1],))
+                    db.execute("delete from direct_posts where post_id=?", (match[1],))
             return self.send(204)
         if not self.authorized():
             return self.send(401)
@@ -326,6 +488,13 @@ def initialize():
         db.execute("create table if not exists replies(seq integer primary key autoincrement, post_id text, "
                    "owner text, author_name text, message text, parent integer)")
         db.execute("create index if not exists replies_post on replies(post_id, seq)")
+        db.execute("create table if not exists reactions(owner text, post_id text, kind text, primary key(owner,post_id))")
+        db.execute("create table if not exists connections(sender text, recipient text, accepted integer, primary key(sender,recipient))")
+        db.execute("create table if not exists hidden(owner text, post_id text, primary key(owner,post_id))")
+        db.execute("create table if not exists muted(owner text, author text, primary key(owner,author))")
+        db.execute("create table if not exists reports(owner text, post_id text, reason text, primary key(owner,post_id))")
+        db.execute("create table if not exists direct_posts(id integer primary key autoincrement, sender text, "
+                   "recipient text, post_id text, message text)")
 
 
 if __name__ == "__main__":
