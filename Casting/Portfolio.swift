@@ -1,10 +1,13 @@
 import CryptoKit
 import ImageIO
+import PDFKit
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct PortfolioScreen: View {
+    var createVariantOnOpen = false
     @EnvironmentObject private var store: CastingStore
     @State private var draft = ModelProfile()
     @State private var editions: [CardEdition] = []
@@ -83,23 +86,24 @@ struct PortfolioScreen: View {
             }
             Section("模卡工作室") {
                 Picker("当前模卡", selection: $active) {
-                    ForEach(editions) { Text($0.name).tag($0.id) }
+                    ForEach(editions) { Text($0.id == store.state.defaultEditionID ? $0.name + " · 默认" : $0.name).tag($0.id) }
                 }
                 if let i = editions.firstIndex(where: { $0.id == active }) {
                     NavigationLink("选片、排序与版式") {
                         EditionEditor(edition: $editions[i], projects: draft.projects)
                     }
-                    Button("另存为新卡") {
-                        var copy = editions[i]
-                        copy.id = UUID()
-                        copy.name += " · 副本"
-                        editions.append(copy)
-                        active = copy.id
-                        save(publish: false)
+                    Button("复制为定向版本") {
+                        duplicate(editions[i])
                     }
                 }
                 NavigationLink("浏览职业主页") { PortfolioPreview(profile: draft.publishedCopy()) }
                 if let published = store.state.releases?[active] {
+                    if active != store.state.defaultEditionID {
+                        Button("设为个人主页默认模卡") {
+                            do { try store.makeDefault(active); notice = "已更新个人主页的默认模卡。" }
+                            catch { notice = error.localizedDescription }
+                        }
+                    }
                     NavigationLink("分享已发布模卡") { CardDelivery(profile: published) }
                 }
             }
@@ -116,7 +120,7 @@ struct PortfolioScreen: View {
                     do { preview = try currentSnapshot(); showPreview = true }
                     catch { notice = error.localizedDescription }
                 }
-                Button(store.state.published == nil ? "发布模卡" : "更新发布版本") {
+                Button(store.state.releases?[active] == nil ? "发布当前版本" : "更新当前版本") {
                     save(publish: true)
                 }
                 .fontWeight(.semibold)
@@ -124,7 +128,7 @@ struct PortfolioScreen: View {
                 Text("本机演示。发布版本用于机会投递，草稿单独保存。")
             }
         }
-        .navigationTitle("我的模卡")
+        .navigationTitle("编辑资料与模卡")
         .toolbar { EditButton() }
         .onAppear {
             guard !loaded else { return }
@@ -144,6 +148,14 @@ struct PortfolioScreen: View {
             }
             active = store.state.activeEdition ?? editions[0].id
             loaded = true
+            if createVariantOnOpen {
+                let defaultID = store.state.defaultEditionID ?? store.state.releases?.first {
+                    $0.value.issued == store.state.published?.issued
+                }?.key
+                if let edition = editions.first(where: { $0.id == defaultID }) {
+                    duplicate(edition)
+                }
+            }
         }
         .onChange(of: phase) { _, phase in
             if phase == .inactive, loaded { save(publish: false) }
@@ -171,6 +183,15 @@ struct PortfolioScreen: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showPreview = false } } }
             }
         }
+    }
+
+    private func duplicate(_ source: CardEdition) {
+        var copy = source
+        copy.id = UUID()
+        copy.name += " · 定向版"
+        editions.append(copy)
+        active = copy.id
+        save(publish: false)
     }
 
     private func currentSnapshot() throws -> ModelProfile {
@@ -509,70 +530,218 @@ private extension CardEdition {
 }
 
 struct PortfolioHome: View {
-    let openStudio: () -> Void
     @EnvironmentObject private var store: CastingStore
-    @State private var selectedID: UUID?
-
-    private var featured: ModelProfile? {
-        selectedID.flatMap { store.state.releases?[$0] } ?? store.state.published
-    }
 
     var body: some View {
         Group {
-            if let featured {
+            if let profile = store.state.published {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let photo = featured.coverProject?.photos.first {
-                            PhotoTile(bytes: photo, height: 350)
-                        }
-                        Text(featured.name).font(.system(size: 40, weight: .medium, design: .serif))
-                        Text([featured.city, featured.cardName].compactMap { $0 }.joined(separator: " · "))
-                            .foregroundStyle(.secondary)
-                        if let editions = store.state.editions, editions.count > 1 {
-                            Picker("展示模卡", selection: $selectedID) {
-                                Text("最近发布").tag(nil as UUID?)
-                                ForEach(editions.filter { store.state.releases?[$0.id] != nil }) { edition in
-                                    Text(store.state.releases?[edition.id]?.cardName ?? edition.name).tag(Optional(edition.id))
-                                }
+                    VStack(alignment: .leading, spacing: 22) {
+                        ProfileHeader(profile: profile, caption: "默认模卡") {
+                            NavigationLink("预览默认模卡") { PortfolioPreview(profile: profile) }
+                                .buttonStyle(.borderedProminent)
+                            if profile.issued != nil {
+                                NavigationLink("分享模卡") { CardDelivery(profile: profile) }
+                                    .buttonStyle(.bordered)
                             }
                         }
-                        HStack {
-                            NavigationLink("查看模卡") { PortfolioPreview(profile: featured) }.buttonStyle(.borderedProminent)
-                            if featured.issued != nil {
-                                NavigationLink("分享") { CardDelivery(profile: featured) }.buttonStyle(.bordered)
-                            }
-                        }
-                        Divider()
-                        Text("精选经历").font(.title2.weight(.medium))
-                        ForEach(featured.projects) { project in
-                            NavigationLink {
-                                ScrollView { ProjectPreview(project: project).padding() }.navigationTitle(project.title)
-                            } label: {
-                                HStack {
-                                    if let first = project.photos.first { PhotoTile(bytes: first, height: 82).frame(width: 70) }
-                                    VStack(alignment: .leading) {
-                                        Text(project.title).font(.headline)
-                                        Text(project.byline).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.caption)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        ProfileCredits(projects: profile.projects)
+                        versions
                     }.padding()
                 }
             } else {
                 ContentUnavailableView {
-                    Label("制作第一张职业模卡", systemImage: "photo.on.rectangle.angled")
+                    Label("建立你的个人主页", systemImage: "person.crop.circle")
                 } description: {
-                    Text("选一组代表作，写下你的角色和合作经历。")
+                    Text("你的第一张模卡会成为默认职业主页。")
                 } actions: {
-                    Button(store.state.editions == nil ? "建立我的第一张模卡" : "继续编辑草稿", action: openStudio)
-                        .buttonStyle(.borderedProminent)
+                    NavigationLink(store.state.editions == nil ? "开始建立模卡" : "继续编辑草稿") {
+                        PortfolioScreen()
+                    }.buttonStyle(.borderedProminent)
+                    NavigationLink("查看 JIN 示例") { SampleModelProfile() }
+                        .buttonStyle(.bordered)
                 }
             }
         }
-        .navigationTitle("作品主页")
+        .navigationTitle("我")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    NavigationLink("编辑资料与模卡") { PortfolioScreen() }
+                    NavigationLink("查看 JIN 示例") { SampleModelProfile() }
+                } label: {
+                    Label("主页选项", systemImage: "ellipsis.circle")
+                }
+            }
+        }
+    }
+
+    private var versions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            Text("定向模卡").font(.title2.weight(.medium))
+            ForEach(store.state.editions ?? []) { edition in
+                if edition.id != store.state.defaultEditionID,
+                   let release = store.state.releases?[edition.id], release.issued != store.state.published?.issued {
+                    NavigationLink {
+                        PortfolioPreview(profile: release)
+                    } label: {
+                        Label(release.cardName ?? edition.name, systemImage: "rectangle.on.rectangle")
+                    }
+                }
+            }
+            NavigationLink("从默认模卡创建定向版") { PortfolioScreen(createVariantOnOpen: true) }
+            NavigationLink("管理模卡版本") { PortfolioScreen() }
+        }
+    }
+}
+
+private struct ProfileHeader<Actions: View>: View {
+    let profile: ModelProfile
+    let caption: String
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let cover = profile.coverProject?.photos.first {
+                PhotoTile(bytes: cover, height: 350)
+            }
+            Text(caption).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(profile.name).font(.system(size: 40, weight: .medium, design: .serif))
+            if !profile.city.isEmpty { Text(profile.city).foregroundStyle(.secondary) }
+            if !profile.bio.isEmpty { Text(profile.bio) }
+            if !profile.sizeLine.isEmpty { Text(profile.sizeLine).foregroundStyle(.secondary) }
+            HStack { actions() }
+        }
+    }
+}
+
+private struct ProfileCredits: View {
+    let projects: [Project]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            Text("精选经历").font(.title2.weight(.medium))
+            ForEach(projects) { project in
+                NavigationLink {
+                    ScrollView { ProjectPreview(project: project).padding() }.navigationTitle(project.title)
+                } label: {
+                    HStack {
+                        if let first = project.photos.first { PhotoTile(bytes: first, height: 82).frame(width: 70) }
+                        VStack(alignment: .leading) {
+                            Text(project.title).font(.headline)
+                            Text(project.byline).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption)
+                    }
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+private struct SampleModelProfile: View {
+    @State private var importing = false
+    @State private var error: String?
+    @State private var photos: [Data] = []
+    @State private var measurements: [String] = []
+
+    private var sample: ModelProfile {
+        let projects = [
+            Project(title: "封面肖像", category: .creative, photos: photo(at: 0)),
+            Project(title: "CHAGEE × 闻献", brand: "霸王茶姬 / 闻献", category: .campaign, photos: photo(at: 1)),
+            Project(title: "MALVIE 1 月刊封面", brand: "MALVIE", category: .editorial, photos: photo(at: 2)),
+            Project(title: "Insidedot Lookbook", brand: "Insidedot", category: .lookbook, photos: photo(at: 3))
+        ]
+        var profile = ModelProfile(name: "JIN", bio: "品牌广告 · 杂志 · Lookbook", projects: projects,
+                                   coverProjectID: projects.first?.id, cardName: "默认模卡")
+        if measurements.count == 5 {
+            profile.heightValue = measurements[0]
+            profile.heightUnit = "cm"
+            profile.measurements = "胸围 " + measurements[1] + " cm"
+            profile.waistCM = measurements[2]
+            profile.hipsCM = measurements[3]
+            profile.shoeSize = measurements[4]
+            profile.shoeSystem = ""
+            profile.showMeasurements = true
+            profile.showShoes = true
+        }
+        return profile
+    }
+
+    private func photo(at index: Int) -> [Data] {
+        photos.indices.contains(index) ? [photos[index]] : []
+    }
+
+    var body: some View {
+        ScrollView {
+            let profile = sample
+            VStack(alignment: .leading, spacing: 22) {
+                ProfileHeader(profile: profile, caption: "JIN · 资料示例") {
+                    Button(photos.isEmpty ? "导入 JIN 的 PDF" : "更换 PDF") { importing = true }
+                        .buttonStyle(.bordered)
+                }
+                if photos.isEmpty {
+                    Text("选择原始资料，预览封面、作品与尺寸。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let error { Text(error).font(.subheadline).foregroundStyle(.red) }
+                ProfileCredits(projects: profile.projects)
+                Divider()
+                Text("定向模卡").font(.title2.weight(.medium))
+                variant("品牌广告版", category: .campaign, profile: profile)
+                variant("Editorial 版", category: .editorial, profile: profile)
+            }.padding()
+        }
+        .navigationTitle("个人主页示例")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
+            do {
+                try readSample(try result.get())
+                error = nil
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func variant(_ name: String, category: PortfolioCategory, profile: ModelProfile) -> some View {
+        var profile = profile
+        profile.cardName = name
+        profile.projects = profile.projects.filter { $0.category == category }
+        profile.coverProjectID = profile.projects.first?.id
+        let card = profile
+        return NavigationLink(name) { PortfolioPreview(profile: card) }
+    }
+
+    private func readSample(_ url: URL) throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let pdf = PDFDocument(url: url), let cover = pdf.page(at: 0)?.string,
+              cover.contains("JIN"), cover.contains("Height"), pdf.pageCount >= 19 else {
+            throw CastingError("请选择 JIN 的原始作品集 PDF。")
+        }
+        let crops: [(Int, CGRect)] = [
+            (0, CGRect(x: 0, y: 0.078, width: 0.31, height: 0.92)),
+            (6, CGRect(x: 0.648, y: 0.147, width: 0.296, height: 0.705)),
+            (4, CGRect(x: 0.025, y: 0.221, width: 0.239, height: 0.557)),
+            (18, CGRect(x: 0.028, y: 0.21, width: 0.30, height: 0.57))
+        ]
+        let images = crops.compactMap { page, crop -> Data? in
+            guard let page = pdf.page(at: page),
+                  let full = page.thumbnail(of: CGSize(width: 1200, height: 675), for: .mediaBox).cgImage else { return nil }
+            let x = CGFloat(full.width)
+            let y = CGFloat(full.height)
+            let rect = CGRect(x: crop.minX * x, y: crop.minY * y, width: crop.width * x, height: crop.height * y)
+            guard let picture = full.cropping(to: rect) else { return nil }
+            return UIImage(cgImage: picture).jpegData(compressionQuality: 0.82)
+        }
+        guard images.count == crops.count else { throw CastingError("无法读取示例 PDF 图像。") }
+        photos = images
+        let tail = cover.components(separatedBy: "Height").last ?? ""
+        let expression = try NSRegularExpression(pattern: #"[0-9]+(?:[.][0-9]+)?"#)
+        let values = expression.matches(in: tail, range: NSRange(tail.startIndex..., in: tail))
+            .compactMap { Range($0.range, in: tail).map { String(tail[$0]) } }
+        measurements = values.count == 5 ? values : []
     }
 }

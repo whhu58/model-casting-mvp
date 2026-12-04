@@ -348,8 +348,28 @@ struct CastingState: Codable {
     var applications: [CastingApplication] = []
     var editions: [CardEdition]?
     var activeEdition: UUID?
+    var defaultEditionID: UUID?
     var releases: [UUID: ModelProfile]?
 
+
+    mutating func release(_ profile: ModelProfile, for editionID: UUID) {
+        var snapshots = releases ?? [:]
+        if defaultEditionID == nil {
+            let previous = published?.issued
+            defaultEditionID = previous.flatMap { date in
+                snapshots.first { $0.value.issued == date }?.key
+            } ?? editionID
+        }
+        snapshots[editionID] = profile
+        releases = snapshots
+        if defaultEditionID == editionID { published = profile }
+    }
+
+    mutating func makeDefault(_ editionID: UUID) throws {
+        guard let release = releases?[editionID] else { throw CastingError("请先发布这个版本。") }
+        defaultEditionID = editionID
+        published = release
+    }
 
     mutating func apply(castingID: UUID, editionID: UUID? = nil, projectID: UUID?, answer: String, note: String) throws {
         guard let casting = castings.first(where: { $0.id == castingID }), casting.acceptsApplications else {

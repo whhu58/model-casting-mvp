@@ -43,8 +43,8 @@ private struct WorkspaceRoot: View {
                 }.tabItem { Label("首页", systemImage: "rectangle.grid.1x2") }.tag(0)
                 NavigationStack { OpportunitiesScreen() }
                     .tabItem { Label("机会", systemImage: "rectangle.stack") }.tag(1)
-                NavigationStack { PortfolioScreen() }
-                    .tabItem { Label("我的模卡", systemImage: "person.crop.rectangle") }.tag(2)
+                NavigationStack { PortfolioHome() }
+                    .tabItem { Label("我", systemImage: "person.crop.circle") }.tag(2)
             }
         }
     }
@@ -75,13 +75,12 @@ final class CastingStore: ObservableObject {
             state.draft = profile
             state.editions = editions
             state.activeEdition = active
-            if let release {
-                state.published = release
-                var releases = state.releases ?? [:]
-                releases[active] = release
-                state.releases = releases
-            }
+            if let release { state.release(release, for: active) }
         }
+    }
+
+    func makeDefault(_ editionID: UUID) throws {
+        try changeState { try $0.makeDefault(editionID) }
     }
 
     func savePost(_ draft: ModelPost) throws {

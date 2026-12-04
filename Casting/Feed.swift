@@ -99,7 +99,7 @@ private struct FeedTimeline: View {
                     Button(store.state.editions == nil ? "建立我的第一张模卡" : "继续编辑模卡", action: openStudio)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    NavigationLink("我的职业主页") { PortfolioHome(openStudio: openStudio) }
+                    NavigationLink("我的职业主页") { PortfolioHome() }
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let status {

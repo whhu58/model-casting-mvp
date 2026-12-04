@@ -198,8 +198,8 @@ private struct CastingDetailScreen: View {
                         Text("申请已截止。")
                     } else if let profile = editionID.flatMap({ store.state.releases?[$0] }) ?? store.state.published {
                         Picker("申请模卡", selection: $editionID) {
-                            Text("最近发布").tag(nil as UUID?)
-                            ForEach((store.state.editions ?? []).filter { store.state.releases?[$0.id] != nil }) { edition in
+                            Text("默认模卡 · 个人主页").tag(nil as UUID?)
+                            ForEach((store.state.editions ?? []).filter { $0.id != store.state.defaultEditionID && store.state.releases?[$0.id] != nil }) { edition in
                                 Text(store.state.releases?[edition.id]?.cardName ?? edition.name).tag(Optional(edition.id))
                             }
                         }
@@ -226,7 +226,7 @@ private struct CastingDetailScreen: View {
                         }
                         .fontWeight(.semibold)
                     } else {
-                        Text("先在「我的模卡」发布你的模卡，再回来申请。")
+                        Text("先在「我 → 编辑资料与模卡」发布你的模卡，再回来申请。")
                             .foregroundStyle(.secondary)
                     }
                 }

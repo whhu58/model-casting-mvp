@@ -74,3 +74,19 @@ matchingProfile.projects = [matchingProject]
 precondition(matchingProfile.castingMatchReasons(casting).count == 2)
 matchingProfile.projects[0].isPrivate = true
 precondition(matchingProfile.castingMatchReasons(casting) == ["符合常驻城市"])
+
+var workflow = CastingState()
+let defaultID = UUID()
+let variantID = UUID()
+var baseProfile = ModelProfile()
+baseProfile.cardName = "Default"
+baseProfile.issued = Date(timeIntervalSince1970: 1)
+workflow.release(baseProfile, for: defaultID)
+var variantProfile = baseProfile
+variantProfile.cardName = "Editorial"
+variantProfile.issued = Date(timeIntervalSince1970: 2)
+workflow.release(variantProfile, for: variantID)
+precondition(workflow.published?.cardName == "Default")
+precondition(workflow.releases?[variantID]?.cardName == "Editorial")
+try workflow.makeDefault(variantID)
+precondition(workflow.published?.cardName == "Editorial")
