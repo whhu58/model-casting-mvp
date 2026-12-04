@@ -79,5 +79,45 @@ class SharingTest(unittest.TestCase):
             self.assertEqual(json.loads(self.request("GET", "/feed")[1])["posts"], [])
 
 
+    def test_social_actions_between_devices(self):
+        writer, reader, outsider = "a" * 64, "b" * 64, "c" * 64
+        post = dict(id=str(uuid.uuid4()), author="Mina", message="Open on Thursday", city="Boston", amount="",
+                    kind="城市档期", currency="USD", rateUnit="天", categories=[], createdAt=790000001,
+                    profile=dict(city="Boston", bio="Editorial model", cardURL="https://example.com/cards/sample",
+                                 birthday="private"))
+        path = "/social/" + post["id"]
+
+        def get(url, who):
+            status, body = self.request("GET", url, owner=who)
+            self.assertEqual(status, 200)
+            return json.loads(body)
+
+        with patch.dict(os.environ, ENABLE_FEED="1"):
+            self.assertEqual(self.request("POST", "/feed", post, owner=writer)[0], 204)
+            self.assertEqual(self.request("GET", path)[0], 401)
+            profile = get(path, reader)["profile"]
+            self.assertEqual(profile["cardURL"], "https://example.com/cards/sample")
+            self.assertNotIn("birthday", profile)
+            for action in ("save", "follow"):
+                self.assertEqual(self.request("POST", path, dict(action=action, enabled=True), owner=reader)[0], 204)
+            self.assertTrue(get(path, reader)["saved"])
+            self.assertTrue(get(path, reader)["following"])
+            self.assertFalse(get(path, outsider)["saved"])
+            self.assertEqual(get("/social?view=saved", outsider), [])
+            self.assertEqual(get("/social?view=saved", reader)[0]["post"]["id"], post["id"])
+            self.assertEqual(get("/social?view=following", reader)[0]["post"]["id"], post["id"])
+            reply = dict(action="reply", author="Alex", message="Can you do 10 am?")
+            self.assertEqual(self.request("POST", path, reply, owner=reader)[0], 204)
+            parent = get("/social?view=notifications", writer)[0]["id"]
+            self.assertEqual(get("/social?view=notifications", outsider), [])
+            self.assertEqual(self.request("POST", path, dict(action="reply", author="Mina", message="Yes", parent=parent),
+                                          owner=writer)[0], 204)
+            self.assertEqual(get("/social?view=notifications", reader)[0]["message"], "Yes")
+            self.assertEqual(get(path, reader)["replies"][-1]["parent"], parent)
+            self.request("DELETE", "/feed/" + post["id"], owner=writer)
+            self.assertEqual(get("/social?view=saved", reader), [])
+            self.assertEqual(get("/social?view=notifications", reader), [])
+
+
 if __name__ == "__main__":
     unittest.main()

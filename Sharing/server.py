@@ -91,6 +91,20 @@ def feed_post(post):
     return clean
 
 
+def public_profile(raw, name):
+    profile = {"name": name, "city": "", "bio": "", "cardURL": ""}
+    if not isinstance(raw, dict):
+        return profile
+    for key, limit in (("city", 100), ("bio", 500), ("cardURL", 1000)):
+        value = raw.get(key)
+        if isinstance(value, str) and len(value) <= limit:
+            profile[key] = value
+    link = urlsplit(profile["cardURL"])
+    if link.scheme not in ("https", "http") or not link.hostname or link.username or link.password:
+        profile["cardURL"] = ""
+    return profile
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, payload=b"", mime="text/plain; charset=utf-8"):
         self.send_response(status)
@@ -112,6 +126,93 @@ class Handler(BaseHTTPRequestHandler):
         if not re.fullmatch(r"[0-9a-f]{64}", key):
             return None
         return hashlib.sha256(key.encode()).hexdigest()
+
+    def social_json(self, value):
+        return self.send(200, json.dumps(value).encode(), "application/json")
+
+    def get_social(self, path, query):
+        owner = self.feed_owner()
+        if not owner:
+            return self.send(401)
+        view = parse_qs(query).get("view", [""])[0]
+        with sqlite3.connect(DATABASE) as db:
+            if path == "/social" and view == "notifications":
+                rows = db.execute(
+                    "select reply.seq, reply.post_id, reply.author_name, reply.message from replies reply "
+                    "join feed on feed.post_id=reply.post_id "
+                    "left join replies parent on parent.seq=reply.parent "
+                    "where (feed.owner=? or parent.owner=?) and reply.owner<>? order by reply.seq desc limit 100",
+                    (owner, owner, owner)
+                ).fetchall()
+                return self.social_json([dict(id=i, postID=p, author=a, message=m) for i,p,a,m in rows])
+            if path == "/social" and view in ("saved", "following"):
+                link = ("join saved on saved.post_id=feed.post_id and saved.owner=?" if view == "saved" else
+                        "join follows on follows.author=feed.owner and follows.owner=?")
+                rows = db.execute(
+                    "select feed.owner, feed.body from feed " + link + " order by feed.seq desc limit 100", (owner,)
+                ).fetchall()
+                return self.social_json([{"post": json.loads(body), "owned": owner == author} for author, body in rows])
+            post = db.execute("select owner, body from feed where post_id=?", (path.removeprefix("/social/"),)).fetchone()
+            if not post:
+                return self.send(404)
+            post_id = path.removeprefix("/social/")
+            author, body = post
+            profile = db.execute("select body from profiles where owner=?", (author,)).fetchone()
+            replies = db.execute(
+                "select seq, author_name, message, parent from replies where post_id=? order by seq desc limit 100", (post_id,)
+            ).fetchall()
+            saved = db.execute("select 1 from saved where owner=? and post_id=?", (owner, post_id)).fetchone()
+            following = db.execute("select 1 from follows where owner=? and author=?", (owner, author)).fetchone()
+            return self.social_json({
+                "profile": json.loads(profile[0]) if profile else public_profile(None, json.loads(body)["author"]),
+                "own": owner == author, "saved": bool(saved), "following": bool(following),
+                "replies": [dict(id=i, author=a, message=m, parent=p) for i,a,m,p in reversed(replies)]
+            })
+
+    def write_social(self, post_id):
+        owner = self.feed_owner()
+        if not owner:
+            return self.send(401)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8192:
+                return self.send(413)
+            data = json.loads(self.rfile.read(size))
+            action = data["action"]
+            enabled = data.get("enabled")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return self.send(400)
+        with sqlite3.connect(DATABASE) as db:
+            # Serialize target lookup and mutation with post deletion.
+            db.execute("begin immediate")
+            existing = db.execute("select owner from feed where post_id=?", (post_id,)).fetchone()
+            if not existing:
+                return self.send(404)
+            author = existing[0]
+            if action in ("save", "follow") and isinstance(enabled, bool):
+                if action == "save":
+                    sql = "insert or ignore into saved values (?,?)" if enabled else "delete from saved where owner=? and post_id=?"
+                    db.execute(sql, (owner, post_id))
+                elif owner != author:
+                    sql = "insert or ignore into follows values (?,?)" if enabled else "delete from follows where owner=? and author=?"
+                    db.execute(sql, (owner, author))
+                else:
+                    return self.send(400)
+            elif action == "reply":
+                name, message, parent = data.get("author"), data.get("message"), data.get("parent")
+                if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+                    return self.send(400)
+                if not isinstance(message, str) or not 1 <= len(message.strip()) <= 1000:
+                    return self.send(400)
+                if parent is not None and (type(parent) is not int or not 0 < parent < 2**63 or not db.execute(
+                    "select 1 from replies where seq=? and post_id=?", (parent, post_id)
+                ).fetchone()):
+                    return self.send(400)
+                db.execute("insert into replies(post_id, owner, author_name, message, parent) values (?,?,?,?,?)",
+                           (post_id, owner, name.strip(), message.strip(), parent))
+            else:
+                return self.send(400)
+        return self.send(204)
 
     def get_feed(self, query):
         try:
@@ -137,7 +238,9 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 8192:
                 return self.send(413)
-            post = feed_post(json.loads(self.rfile.read(size)))
+            raw = json.loads(self.rfile.read(size))
+            post = feed_post(raw)
+            profile = public_profile(raw.get("profile"), post["author"])
         except (ValueError, KeyError, TypeError, OverflowError):
             return self.send(400)
         with sqlite3.connect(DATABASE) as db:
@@ -146,9 +249,15 @@ class Handler(BaseHTTPRequestHandler):
                 "on conflict(post_id) do update set body=excluded.body where owner=excluded.owner",
                 (post["id"], owner, json.dumps(post))
             ).rowcount
+            if changed and raw.get("profile") is not None:
+                db.execute("insert into profiles values (?,?) on conflict(owner) do update set body=excluded.body",
+                           (owner, json.dumps(profile)))
         self.send(204 if changed else 403)
 
     def do_POST(self):
+        match = re.fullmatch(r"/social/([0-9a-fA-F-]{36})", self.path)
+        if match:
+            return self.write_social(match[1]) if os.getenv("ENABLE_FEED") == "1" else self.send(404)
         if self.path == "/feed":
             return self.write_feed() if os.getenv("ENABLE_FEED") == "1" else self.send(404)
         if self.path != "/cards":
@@ -173,6 +282,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parts = urlsplit(self.path)
+        if parts.path == "/social" or re.fullmatch(r"/social/[0-9a-fA-F-]{36}", parts.path):
+            return self.get_social(parts.path, parts.query) if os.getenv("ENABLE_FEED") == "1" else self.send(404)
         if parts.path == "/feed":
             return self.get_feed(parts.query) if os.getenv("ENABLE_FEED") == "1" else self.send(404)
         with sqlite3.connect(DATABASE) as db:
@@ -188,7 +299,10 @@ class Handler(BaseHTTPRequestHandler):
             if not owner:
                 return self.send(401)
             with sqlite3.connect(DATABASE) as db:
-                db.execute("delete from feed where post_id=? and owner=?", (match[1], owner))
+                deleted = db.execute("delete from feed where post_id=? and owner=?", (match[1], owner)).rowcount
+                if deleted:
+                    db.execute("delete from replies where post_id=?", (match[1],))
+                    db.execute("delete from saved where post_id=?", (match[1],))
             return self.send(204)
         if not self.authorized():
             return self.send(401)
@@ -202,6 +316,12 @@ def initialize():
         db.execute("create table if not exists cards (id text primary key, html blob not null)")
         db.execute("create table if not exists feed (seq integer primary key autoincrement, "
                    "post_id text unique not null, owner text not null, body text not null)")
+        db.execute("create table if not exists profiles(owner text primary key, body text not null)")
+        db.execute("create table if not exists saved(owner text, post_id text, primary key(owner, post_id))")
+        db.execute("create table if not exists follows(owner text, author text, primary key(owner, author))")
+        db.execute("create table if not exists replies(seq integer primary key autoincrement, post_id text, "
+                   "owner text, author_name text, message text, parent integer)")
+        db.execute("create index if not exists replies_post on replies(post_id, seq)")
 
 
 if __name__ == "__main__":
