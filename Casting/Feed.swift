@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -32,7 +33,7 @@ private struct FeedConnection: View {
             Form {
                 TextField("社区 HTTPS 地址", text: $address)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Text("连到同一社区的设备可以看到彼此发布的帖子。留空时展示本机和示例动态。")
+                Text("连到同一社区的设备可以看到彼此发布的帖子。留空时展示本机动态。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .navigationTitle("社区连接")
@@ -83,9 +84,7 @@ private struct FeedTimeline: View {
 
     private var entries: [FeedEntry] {
         let mine = (store.state.posts ?? []).map { FeedEntry(post: $0, source: "local", owned: true) }
-        return api == nil
-            ? (mine + Self.examples).sorted { $0.post.createdAt > $1.post.createdAt }
-            : mine + remote
+        return (mine + remote).sorted { $0.post.createdAt > $1.post.createdAt }
     }
 
     var body: some View {
@@ -124,7 +123,7 @@ private struct FeedTimeline: View {
                         shared: entry.shared,
                         avatar: entry.shared?.avatar ?? (entry.owned ? avatar : nil),
                         refresh: { await load() },
-                        label: entry.source == "demo" ? "示例动态" : entry.source == "local" ? "本机动态" : nil,
+                        label: entry.source == "local" && api != nil ? "本机动态" : nil,
                         onEdit: entry.owned ? { composer = PostEditing(post: entry.post, intent: entry.source == "local" ? .local : .remote) } : nil,
                         onRemove: entry.owned ? { pendingRemoval = entry } : nil
                     )
@@ -266,14 +265,7 @@ private struct FeedTimeline: View {
         } catch { status = "删除失败，请重试。" }
     }
 
-    private static let examples = [
-        ModelPost(kind: .availability, author: "Mina Chen", message: "这周在纽约，可约试装和半日拍摄。", city: "New York",
-                  createdAt: .now.addingTimeInterval(-3600)),
-        ModelPost(kind: .casting, author: "Alex Rivera", message: "正在安排下一个品牌项目，偏好棚拍和产品展示。",
-                  city: "Boston", categories: [.ecommerce, .campaign], amount: "650", createdAt: .now.addingTimeInterval(-10800)),
-        ModelPost(kind: .update, author: "Jules Lin", message: "刚完成一组运动服饰 Lookbook，最有意思的是用连续动作展示面料。",
-                  createdAt: .now.addingTimeInterval(-21600))
-    ].map { FeedEntry(post: $0, source: "demo", owned: false) }
+
 }
 
 private struct FeedAPI {
@@ -405,6 +397,7 @@ private struct ModelPostRow: View {
             }
             Text(post.kind.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.tint)
             if !post.message.isEmpty { Text(post.message) }
+            PostPhotoStrip(photos: post.photos ?? [])
             if !post.city.isEmpty { Label(post.city, systemImage: "location").font(.subheadline) }
             if let start = post.availableFrom, let end = post.availableUntil {
                 Label("\(start.formatted(date: .abbreviated, time: .omitted)) – \(end.formatted(date: .abbreviated, time: .omitted))", systemImage: "calendar")
@@ -419,6 +412,7 @@ private struct ModelPostRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("转发自 " + original.author).font(.caption.weight(.semibold))
                     Text(original.message.isEmpty ? original.kind.rawValue : original.message).lineLimit(3)
+                    PostPhotoStrip(photos: original.photos ?? [])
                     NavigationLink("查看原帖") {
                         if let social { SocialPostScreen(postID: original.id, title: original.author, access: social) }
                     }
@@ -515,8 +509,28 @@ private struct PostComposer: View {
     let canLinkCard: Bool
     let onSave: (ModelPost, Bool) async throws -> Void
     @State private var attachCard = false
+    @State private var selecting: [PhotosPickerItem] = []
+    @State private var importingPhotos = false
     @State private var saving = false
     @State private var error: String?
+
+    private func importPhotos(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty, !importingPhotos else { return }
+        importingPhotos = true
+        defer { selecting = []; importingPhotos = false }
+        var current = draft.photos ?? []
+        var failed = false
+        for item in items.prefix(3 - current.count) {
+            if let data = try? await item.loadTransferable(type: Data.self),
+               let photo = PostPhotoStrip.thumbnail(data) {
+                current.append(photo)
+            } else {
+                failed = true
+            }
+        }
+        draft.photos = current
+        if failed { error = "部分照片无法读取或压缩，请重新选择。" }
+    }
 
     private var includesDates: Binding<Bool> {
         Binding(get: { draft.availableFrom != nil }, set: { enabled in
@@ -535,6 +549,20 @@ private struct PostComposer: View {
                     TextField("发布姓名", text: $draft.author)
                     TextField(draft.kind == .update ? "想分享什么？" : "补充说明（选填）", text: $draft.message, axis: .vertical)
                         .lineLimit(3...8)
+                }
+                Section("作品照片") {
+                    let photos = draft.photos ?? []
+                    PostPhotoStrip(photos: photos)
+                    ForEach(photos.indices, id: \.self) { index in
+                        Button("移除照片 \(index + 1)", role: .destructive) {
+                            draft.photos?.remove(at: index)
+                        }.disabled(importingPhotos)
+                    }
+                    if photos.count < 3 {
+                        PhotosPicker("添加照片", selection: $selecting, maxSelectionCount: 3 - photos.count, matching: .images)
+                            .disabled(importingPhotos)
+                    }
+                    if importingPhotos { ProgressView("正在处理照片…") }
                 }
                 if canLinkCard {
                     Toggle("在作者主页展示已公开的模卡链接", isOn: $attachCard)
@@ -574,7 +602,7 @@ private struct PostComposer: View {
             .navigationTitle(isEditing ? "编辑动态" : "发布动态")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving || importingPhotos) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isEditing ? "保存" : "发布") {
                         Task {
@@ -583,9 +611,10 @@ private struct PostComposer: View {
                             do { try await onSave(draft, attachCard); dismiss() }
                             catch { self.error = error.localizedDescription }
                         }
-                    }.disabled(saving)
+                    }.disabled(saving || importingPhotos)
                 }
             }
+            .onChange(of: selecting) { _, items in Task { await importPhotos(items) } }
             .alert("请检查动态", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("好") { error = nil }
             } message: {
@@ -688,6 +717,7 @@ private struct SocialPostScreen: View {
                 if let current = details.post {
                     Section("帖子") {
                         Text(current.message.isEmpty ? current.kind.rawValue : current.message)
+                        PostPhotoStrip(photos: current.photos ?? [])
                         if !current.city.isEmpty { Label(current.city, systemImage: "location") }
                         if let rate = current.formattedRate { Text(rate) }
                     }
@@ -1082,5 +1112,47 @@ private struct SharePostSheet: View {
             await refresh()
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+
+private struct PostPhotoStrip: View {
+    let photos: [Data]
+
+    var body: some View {
+        if photos.count == 1, let picture = UIImage(data: photos[0]) {
+            Image(uiImage: picture).resizable().scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: 420)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .accessibilityLabel("帖子照片")
+        } else if !photos.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(photos.indices, id: \.self) { index in
+                        if let picture = UIImage(data: photos[index]) {
+                            Image(uiImage: picture).resizable().scaledToFit()
+                                .frame(width: 225, height: 280)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .accessibilityLabel("照片 \(index + 1)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func thumbnail(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 720
+              ] as CFDictionary) else { return nil }
+        let photo = UIImage(cgImage: image)
+        let qualities: [CGFloat] = [0.76, 0.60, 0.42, 0.28]
+        for quality in qualities {
+            if let jpeg = photo.jpegData(compressionQuality: quality), jpeg.count <= 100_000 { return jpeg }
+        }
+        return nil
     }
 }

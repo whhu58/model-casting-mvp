@@ -2,7 +2,7 @@ name: iOS build
 on:
   push:
     branches: [ios-mvp]
-    paths: ['Casting/**', 'Tests/Profile/**', 'ModelCasting.xcodeproj/**', '.github/workflows/ios.yml']
+    paths: ['Casting/**', 'Tests/Profile/**', 'Scripts/**', 'ModelCasting.xcodeproj/**', '.github/workflows/ios.yml']
   workflow_dispatch:
 jobs:
   simulator:
@@ -11,4 +11,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate profile fields and public snapshots
         run: swiftc Casting/Models.swift Tests/Profile/main.swift -o "$RUNNER_TEMP/profile-tests" && "$RUNNER_TEMP/profile-tests"
+      - name: Compile the simulator data seeder
+        run: xcrun swiftc Casting/Models.swift Scripts/JinSeed/main.swift -o "$RUNNER_TEMP/jin-seed"
       - run: xcodebuild -project ModelCasting.xcodeproj -scheme ModelCasting -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

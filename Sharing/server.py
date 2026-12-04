@@ -81,8 +81,19 @@ def feed_post(post):
         clean[key] = value
     if clean["currency"] not in ("USD", "CNY", "EUR") or clean["rateUnit"] not in ("小时", "半天", "天", "项目"):
         raise ValueError("Invalid rate unit")
+    photos = post.get("photos") or []
+    if not isinstance(photos, list) or len(photos) > 3:
+        raise ValueError("Invalid photo count")
+    for photo in photos:
+        if not isinstance(photo, str) or len(photo) > 133336:
+            raise ValueError("Invalid photo size")
+        image = base64.b64decode(photo, validate=True)
+        if len(image) > 100_000 or not image.startswith(b"\xff\xd8\xff"):
+            raise ValueError("Expected JPEG")
+    if photos:
+        clean["photos"] = photos
     kind = clean["kind"]
-    if kind == kinds[0] and not clean["message"].strip() or kind != kinds[0] and not clean["city"].strip():
+    if (kind == kinds[0] and not clean["message"].strip() and not photos) or (kind != kinds[0] and not clean["city"].strip()):
         raise ValueError("Missing content")
     if kind == kinds[2] and not categories:
         raise ValueError("Missing categories")
@@ -384,7 +395,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 24576:
+            if not 0 < size <= 448_000:
                 return self.send(413)
             raw = json.loads(self.rfile.read(size))
             post = feed_post(raw)

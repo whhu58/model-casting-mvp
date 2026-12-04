@@ -253,6 +253,7 @@ struct ModelPost: Identifiable, Codable {
     var currency: Currency = .usd
     var rateUnit: RateUnit = .day
     var createdAt = Date.now
+    var photos: [Data]?
 
     var formattedRate: String? {
         amount.cleaned.isEmpty ? nil : "\(currency.rawValue) \(amount.cleaned) / \(rateUnit.rawValue)"
@@ -270,8 +271,12 @@ struct ModelPost: Identifiable, Codable {
             throw CastingError("请输入 1–100 字的发布姓名。")
         }
         guard post.message.count <= 1000 else { throw CastingError("正文最多 1000 字。") }
+        let attachments = post.photos ?? []
+        guard attachments.count <= 3, attachments.allSatisfy({
+            $0.count <= 100_000 && $0.starts(with: [0xff, 0xd8, 0xff])
+        }) else { throw CastingError("每条动态最多三张照片，单张最多 100 KB。") }
         if kind == .update {
-            guard !post.message.isEmpty else { throw CastingError("请填写动态正文。") }
+            guard !post.message.isEmpty || !attachments.isEmpty else { throw CastingError("请填写正文或添加照片。") }
             post.city = ""
             post.availableFrom = nil
             post.availableUntil = nil

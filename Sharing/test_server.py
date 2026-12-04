@@ -165,5 +165,20 @@ class SharingTest(unittest.TestCase):
             self.assertEqual(len(data("/feed", c)["posts"]), 2)
 
 
+    def test_photo_posts_round_trip(self):
+        device = "c" * 64
+        photo = base64.b64encode(b"\xff\xd8\xff").decode()
+        post = dict(id=str(uuid.uuid4()).upper(), author="Model", message="", city="", amount="",
+                    kind="职业动态", currency="USD", rateUnit="天", categories=[], createdAt=790000000, photos=[photo])
+        with patch.dict(os.environ, ENABLE_FEED="1"):
+            self.assertEqual(self.request("POST", "/feed", post, owner=device)[0], 204)
+            _, body = self.request("GET", "/feed")
+            self.assertEqual(json.loads(body)["posts"][0]["post"]["photos"], [photo])
+            post["photos"] = [photo] * 4
+            self.assertEqual(self.request("POST", "/feed", post, owner=device)[0], 400)
+            post["photos"] = ["aGVsbG8="]
+            self.assertEqual(self.request("POST", "/feed", post, owner=device)[0], 400)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,8 @@
 import CryptoKit
 import ImageIO
-import PDFKit
 import PhotosUI
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct PortfolioScreen: View {
     var createVariantOnOpen = false
@@ -558,8 +556,6 @@ struct PortfolioHome: View {
                     NavigationLink(store.state.editions == nil ? "开始建立模卡" : "继续编辑草稿") {
                         PortfolioScreen()
                     }.buttonStyle(.borderedProminent)
-                    NavigationLink("查看 JIN 示例") { SampleModelProfile() }
-                        .buttonStyle(.bordered)
                 }
             }
         }
@@ -571,7 +567,6 @@ struct PortfolioHome: View {
                     NavigationLink("编辑头像") {
                         CommunityAvatarEditor()
                     }
-                    NavigationLink("查看 JIN 示例") { SampleModelProfile() }
                 } label: {
                     Label("主页选项", systemImage: "ellipsis.circle")
                 }
@@ -647,109 +642,5 @@ private struct ProfileCredits: View {
                 }.buttonStyle(.plain)
             }
         }
-    }
-}
-
-private struct SampleModelProfile: View {
-    @State private var importing = false
-    @State private var error: String?
-    @State private var photos: [Data] = []
-    @State private var measurements: [String] = []
-
-    private var sample: ModelProfile {
-        let projects = [
-            Project(title: "封面肖像", category: .creative, photos: photo(at: 0)),
-            Project(title: "CHAGEE × 闻献", brand: "霸王茶姬 / 闻献", category: .campaign, photos: photo(at: 1)),
-            Project(title: "MALVIE 1 月刊封面", brand: "MALVIE", category: .editorial, photos: photo(at: 2)),
-            Project(title: "Insidedot Lookbook", brand: "Insidedot", category: .lookbook, photos: photo(at: 3))
-        ]
-        var profile = ModelProfile(name: "JIN", bio: "品牌广告 · 杂志 · Lookbook", projects: projects,
-                                   coverProjectID: projects.first?.id, cardName: "默认模卡")
-        if measurements.count == 5 {
-            profile.heightValue = measurements[0]
-            profile.heightUnit = "cm"
-            profile.measurements = "胸围 " + measurements[1] + " cm"
-            profile.waistCM = measurements[2]
-            profile.hipsCM = measurements[3]
-            profile.shoeSize = measurements[4]
-            profile.shoeSystem = ""
-            profile.showMeasurements = true
-            profile.showShoes = true
-        }
-        return profile
-    }
-
-    private func photo(at index: Int) -> [Data] {
-        photos.indices.contains(index) ? [photos[index]] : []
-    }
-
-    var body: some View {
-        ScrollView {
-            let profile = sample
-            VStack(alignment: .leading, spacing: 22) {
-                ProfileHeader(profile: profile, caption: "JIN · 资料示例") {
-                    Button(photos.isEmpty ? "导入 JIN 的 PDF" : "更换 PDF") { importing = true }
-                        .buttonStyle(.bordered)
-                }
-                if photos.isEmpty {
-                    Text("选择原始资料，预览封面、作品与尺寸。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let error { Text(error).font(.subheadline).foregroundStyle(.red) }
-                ProfileCredits(projects: profile.projects)
-                Divider()
-                Text("定向模卡").font(.title2.weight(.medium))
-                variant("品牌广告版", category: .campaign, profile: profile)
-                variant("Editorial 版", category: .editorial, profile: profile)
-            }.padding()
-        }
-        .navigationTitle("个人主页示例")
-        .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
-            do {
-                try readSample(try result.get())
-                error = nil
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    private func variant(_ name: String, category: PortfolioCategory, profile: ModelProfile) -> some View {
-        var profile = profile
-        profile.cardName = name
-        profile.projects = profile.projects.filter { $0.category == category }
-        profile.coverProjectID = profile.projects.first?.id
-        let card = profile
-        return NavigationLink(name) { PortfolioPreview(profile: card) }
-    }
-
-    private func readSample(_ url: URL) throws {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let pdf = PDFDocument(url: url), let cover = pdf.page(at: 0)?.string,
-              cover.contains("JIN"), cover.contains("Height"), pdf.pageCount >= 19 else {
-            throw CastingError("请选择 JIN 的原始作品集 PDF。")
-        }
-        let crops: [(Int, CGRect)] = [
-            (0, CGRect(x: 0, y: 0.078, width: 0.31, height: 0.92)),
-            (6, CGRect(x: 0.648, y: 0.147, width: 0.296, height: 0.705)),
-            (4, CGRect(x: 0.025, y: 0.221, width: 0.239, height: 0.557)),
-            (18, CGRect(x: 0.028, y: 0.21, width: 0.30, height: 0.57))
-        ]
-        let images = crops.compactMap { page, crop -> Data? in
-            guard let page = pdf.page(at: page),
-                  let full = page.thumbnail(of: CGSize(width: 1200, height: 675), for: .mediaBox).cgImage else { return nil }
-            let x = CGFloat(full.width)
-            let y = CGFloat(full.height)
-            let rect = CGRect(x: crop.minX * x, y: crop.minY * y, width: crop.width * x, height: crop.height * y)
-            guard let picture = full.cropping(to: rect) else { return nil }
-            return UIImage(cgImage: picture).jpegData(compressionQuality: 0.82)
-        }
-        guard images.count == crops.count else { throw CastingError("无法读取示例 PDF 图像。") }
-        photos = images
-        let tail = cover.components(separatedBy: "Height").last ?? ""
-        let expression = try NSRegularExpression(pattern: #"[0-9]+(?:[.][0-9]+)?"#)
-        let values = expression.matches(in: tail, range: NSRange(tail.startIndex..., in: tail))
-            .compactMap { Range($0.range, in: tail).map { String(tail[$0]) } }
-        measurements = values.count == 5 ? values : []
     }
 }
