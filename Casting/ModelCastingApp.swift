@@ -6,16 +6,46 @@ struct ModelCastingApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                NavigationStack { PortfolioHome() }
-                    .tabItem { Label("首页", systemImage: "rectangle.grid.1x2") }
-                NavigationStack { OpportunitiesScreen() }
-                    .tabItem { Label("机会", systemImage: "rectangle.stack") }
-                NavigationStack { RecruiterScreen() }
-                    .tabItem { Label("甲方", systemImage: "briefcase") }
-            }
+            WorkspaceRoot()
             .tint(Color(red: 0.42, green: 0.19, blue: 0.16))
             .environmentObject(store)
+        }
+    }
+}
+
+private struct WorkspaceRoot: View {
+    @AppStorage("casting.publisherWorkspace") private var publisher = false
+    @State private var tab = 0
+
+    var body: some View {
+        if publisher {
+            NavigationStack {
+                RecruiterScreen()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("返回模特端") { tab = 0; publisher = false }
+                        }
+                    }
+            }
+        } else {
+            TabView(selection: $tab) {
+                NavigationStack {
+                    PortfolioHome(openStudio: { tab = 2 })
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Menu {
+                                    Button("进入招聘工作台") { publisher = true }
+                                } label: {
+                                    Label("切换工作区", systemImage: "person.crop.circle")
+                                }
+                            }
+                        }
+                }.tabItem { Label("首页", systemImage: "rectangle.grid.1x2") }.tag(0)
+                NavigationStack { OpportunitiesScreen() }
+                    .tabItem { Label("机会", systemImage: "rectangle.stack") }.tag(1)
+                NavigationStack { PortfolioScreen() }
+                    .tabItem { Label("我的模卡", systemImage: "person.crop.rectangle") }.tag(2)
+            }
         }
     }
 }

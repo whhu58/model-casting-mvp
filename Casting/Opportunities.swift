@@ -122,7 +122,7 @@ private struct CastingDetailScreen: View {
                         }
                         .fontWeight(.semibold)
                     } else {
-                        Text("先在首页的「工作室」发布你的模卡，再回来申请。")
+                        Text("先在「我的模卡」发布你的模卡，再回来申请。")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -137,6 +137,8 @@ struct RecruiterScreen: View {
     @EnvironmentObject private var store: CastingStore
     @State private var showCreate = false
 
+    @State private var filter = "全部"
+
     var body: some View {
         List {
             Section {
@@ -144,7 +146,14 @@ struct RecruiterScreen: View {
                     .fontWeight(.semibold)
             }
             Section {
-                ForEach(store.state.castings) { casting in
+                Picker("岗位状态", selection: $filter) {
+                    ForEach(["全部", "招募中", "已结束"], id: \.self) { Text($0) }
+                }.pickerStyle(.segmented)
+                let postings = store.state.castings.filter {
+                    filter == "全部" || ($0.acceptsApplications ? "招募中" : "已结束") == filter
+                }
+                if postings.isEmpty { Text("当前状态没有岗位。").foregroundStyle(.secondary) }
+                ForEach(postings) { casting in
                     NavigationLink {
                         ApplicantsScreen(castingID: casting.id)
                     } label: {
@@ -157,7 +166,7 @@ struct RecruiterScreen: View {
                 }
             } header: { Text("已发布的机会") }
         }
-        .navigationTitle("甲方工作台")
+        .navigationTitle("招聘工作台")
         .sheet(isPresented: $showCreate) {
             NavigationStack { CastingEditor() }
         }

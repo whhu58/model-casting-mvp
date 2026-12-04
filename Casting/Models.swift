@@ -43,6 +43,9 @@ struct ModelProfile: Codable {
     var email: String?
     var heightValue: String?
     var heightUnit: String?
+    var birthday: String?
+    var waistCM: String?
+    var hipsCM: String?
     var shoeSize: String?
     var shoeSystem: String?
     var showShoes: Bool?
@@ -58,6 +61,15 @@ struct ModelProfile: Codable {
         heightUnit = newUnit
     }
 
+    static var dayFormatter: DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.isLenient = false
+        return formatter
+    }
+
     var issued: Date?
     var imageOrder: [PublishedPhoto]?
 
@@ -65,6 +77,8 @@ struct ModelProfile: Codable {
         var parts = [String]()
         if showMeasurements {
             if let h = heightValue, !h.cleaned.isEmpty { parts.append("身高 " + h + " " + (heightUnit ?? "cm")) }
+            if let waistCM, !waistCM.cleaned.isEmpty { parts.append("腰围 " + waistCM + " cm") }
+            if let hipsCM, !hipsCM.cleaned.isEmpty { parts.append("臀围 " + hipsCM + " cm") }
             if !measurements.cleaned.isEmpty { parts.append(measurements) }
         }
         if showShoes == true, let shoeSize, !shoeSize.cleaned.isEmpty {
@@ -76,8 +90,17 @@ struct ModelProfile: Codable {
     var publicationError: String? {
         guard !name.cleaned.isEmpty, !city.cleaned.isEmpty else { return "填写职业名和常驻城市。" }
         guard let email, email.cleaned.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil else { return "请填写有效的商务邮箱。" }
-        for value in [heightValue, shoeSize].compactMap({ $0?.cleaned }).filter({ !$0.isEmpty }) {
-            guard let number = Double(value), number.isFinite, number > 0 else { return "身高和鞋码须为正数。" }
+        guard let birthday, let date = Self.dayFormatter.date(from: birthday),
+              Self.dayFormatter.string(from: date) == birthday, birthday <= Self.dayFormatter.string(from: .now) else {
+            return "请填写有效生日，日期不能晚于今天。"
+        }
+        for (label, value) in [("身高", heightValue), ("腰围", waistCM), ("臀围", hipsCM), ("鞋码", shoeSize)] {
+            guard let raw = value?.cleaned, !raw.isEmpty else { continue }
+            guard raw.range(of: #"^[0-9]+([.][0-9]{1,2})?$"#, options: .regularExpression) != nil,
+                  let n = Double(raw), n.isFinite, n > 0 else { return label + "请填写正数，最多两位小数。" }
+        }
+        if let shoeSize, !shoeSize.cleaned.isEmpty, !["EU", "US", "UK"].contains(shoeSystem ?? "EU") {
+            return "请选择 EU、US 或 UK 鞋码体系。"
         }
         for p in projects {
             if let year = p.year, !year.cleaned.isEmpty, year.range(of: #"^[0-9]{4}$"#, options: .regularExpression) == nil { return "项目年份须为四位数字。" }
@@ -95,7 +118,8 @@ struct ModelProfile: Codable {
 
     func publishedCopy() -> Self {
         var copy = self
-        if !showMeasurements { copy.measurements = ""; copy.heightValue = nil; copy.heightUnit = nil }
+        copy.birthday = nil
+        if !showMeasurements { copy.waistCM = nil; copy.hipsCM = nil; copy.measurements = ""; copy.heightValue = nil; copy.heightUnit = nil }
         if showShoes != true { copy.shoeSize = nil; copy.shoeSystem = nil }
         copy.projects.removeAll { $0.isPrivate == true }
         return copy

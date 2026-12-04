@@ -13,16 +13,37 @@ struct PortfolioScreen: View {
     @State private var loaded = false
     @State private var notice: String?
     @Environment(\.scenePhase) private var phase
+    @State private var editingBirthday = false
+    @State private var birthdaySelection = Date.now
     @State private var showPreview = false
 
     var body: some View {
         Form {
+            if store.state.published == nil {
+                Section {
+                    Label("建立第一张模卡", systemImage: "person.crop.rectangle")
+                        .font(.headline)
+                    Text("填写职业资料和生日，添加一个作品项目，再选片并发布。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
             Section {
                 TextField("职业名", text: $draft.name)
                 TextField("常驻城市", text: $draft.city)
                 TextField("一句话介绍", text: $draft.bio, axis: .vertical)
                 TextField("商务邮箱", text: $draft.email.text)
                     .keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                Button {
+                    birthdaySelection = draft.birthday.flatMap { ModelProfile.dayFormatter.date(from: $0) } ?? .now
+                    editingBirthday = true
+                } label: {
+                    LabeledContent("生日（必填）", value: draft.birthday ?? "选择日期")
+                }
+            } header: { Text("职业资料") } footer: { Text("生日仅保存在本机草稿中。") }
+
+            Section("身体数据（选填）") {
+                TextField("腰围（cm）", text: $draft.waistCM.text).keyboardType(.decimalPad)
+                TextField("臀围（cm）", text: $draft.hipsCM.text).keyboardType(.decimalPad)
                 TextField("身高", text: $draft.heightValue.text).keyboardType(.decimalPad)
                 Picker("身高单位", selection: Binding(get: { draft.heightUnit ?? "cm" }, set: { draft.changeHeightUnit(to: $0) })) {
                     Text("cm").tag("cm"); Text("in").tag("in")
@@ -32,14 +53,10 @@ struct PortfolioScreen: View {
                     ForEach(["EU", "US", "UK"], id: \.self) { Text($0) }
                 }
                 Toggle("公开鞋码", isOn: $draft.showShoes.defaulting(false))
-                TextField("尺寸（选填，例如 182 cm）", text: $draft.measurements)
-                if !draft.measurements.cleaned.isEmpty || !(draft.heightValue ?? "").isEmpty {
-                    Toggle("模卡公开尺寸", isOn: $draft.showMeasurements)
+                if !draft.measurements.cleaned.isEmpty {
+                    TextField("旧版尺寸备注", text: $draft.measurements)
                 }
-            } header: {
-                Text("职业资料")
-            } footer: {
-                Text("发布需要职业名、常驻城市和商务邮箱。")
+                Toggle("公开身高与围度", isOn: $draft.showMeasurements)
             }
 
             Section("作品") {
@@ -132,6 +149,22 @@ struct PortfolioScreen: View {
             if phase == .inactive, loaded { save(publish: false) }
         }
         .onDisappear { if loaded { save(publish: false) } }
+        .sheet(isPresented: $editingBirthday) {
+            NavigationStack {
+                DatePicker("出生日期", selection: $birthdaySelection, in: ...Date.now, displayedComponents: .date)
+                    .datePickerStyle(.wheel)
+                    .navigationTitle("设置生日")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("取消") { editingBirthday = false } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("保存") {
+                                draft.birthday = ModelProfile.dayFormatter.string(from: birthdaySelection)
+                                editingBirthday = false
+                            }
+                        }
+                    }
+            }.presentationDetents([.medium])
+        }
         .sheet(isPresented: $showPreview) {
             NavigationStack {
                 PortfolioPreview(profile: preview)
@@ -476,6 +509,7 @@ private extension CardEdition {
 }
 
 struct PortfolioHome: View {
+    let openStudio: () -> Void
     @EnvironmentObject private var store: CastingStore
     @State private var selectedID: UUID?
 
@@ -534,15 +568,11 @@ struct PortfolioHome: View {
                 } description: {
                     Text("选一组代表作，写下你的角色和合作经历。")
                 } actions: {
-                    NavigationLink("进入模卡工作室") { PortfolioScreen() }.buttonStyle(.borderedProminent)
+                    Button(store.state.editions == nil ? "建立我的第一张模卡" : "继续编辑草稿", action: openStudio)
+                        .buttonStyle(.borderedProminent)
                 }
             }
         }
         .navigationTitle("作品主页")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink("工作室") { PortfolioScreen() }
-            }
-        }
     }
 }
