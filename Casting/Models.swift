@@ -6,6 +6,7 @@ enum PortfolioCategory: String, CaseIterable, Codable, Identifiable {
     case lookbook = "Lookbook"
     case ecommerce = "电商"
     case digitals = "Digitals"
+    case runway = "秀场"
     case creative = "创意 / Test"
 
     var id: Self { self }
@@ -16,7 +17,19 @@ struct Project: Identifiable, Codable {
     var title = ""
     var brand = ""
     var category: PortfolioCategory = .campaign
+    var role: String?
+    var year: String?
+    var credit: String?
+    var source: String?
+    var tags: String?
+    var takenOn: Date?
+    var isPrivate: Bool?
     var photos: [Data] = []
+
+    var byline: String {
+        [brand, category.rawValue, year, role, credit].compactMap { $0?.cleaned }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 struct ModelProfile: Codable {
@@ -27,9 +40,48 @@ struct ModelProfile: Codable {
     var showMeasurements = false
     var projects: [Project] = []
     var coverProjectID: UUID?
+    var email: String?
+    var heightValue: String?
+    var heightUnit: String?
+    var shoeSize: String?
+    var shoeSystem: String?
+    var showShoes: Bool?
+    var cardName: String?
+    var layout: String?
+    mutating func changeHeightUnit(to newUnit: String) {
+        let current = heightUnit ?? "cm"
+        guard current != newUnit else { return }
+        if let raw = heightValue, let value = Double(raw), value.isFinite {
+            let converted = newUnit == "cm" ? value * 2.54 : value / 2.54
+            heightValue = String(format: "%.2f", converted)
+        }
+        heightUnit = newUnit
+    }
+
+    var issued: Date?
+    var imageOrder: [PublishedPhoto]?
+
+    var sizeLine: String {
+        var parts = [String]()
+        if showMeasurements {
+            if let h = heightValue, !h.cleaned.isEmpty { parts.append("身高 " + h + " " + (heightUnit ?? "cm")) }
+            if !measurements.cleaned.isEmpty { parts.append(measurements) }
+        }
+        if showShoes == true, let shoeSize, !shoeSize.cleaned.isEmpty {
+            parts.append("鞋码 " + (shoeSystem ?? "EU") + " " + shoeSize)
+        }
+        return parts.joined(separator: " · ")
+    }
 
     var publicationError: String? {
         guard !name.cleaned.isEmpty, !city.cleaned.isEmpty else { return "填写职业名和常驻城市。" }
+        guard let email, email.cleaned.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil else { return "请填写有效的商务邮箱。" }
+        for value in [heightValue, shoeSize].compactMap({ $0?.cleaned }).filter({ !$0.isEmpty }) {
+            guard let number = Double(value), number.isFinite, number > 0 else { return "身高和鞋码须为正数。" }
+        }
+        for p in projects {
+            if let year = p.year, !year.cleaned.isEmpty, year.range(of: #"^[0-9]{4}$"#, options: .regularExpression) == nil { return "项目年份须为四位数字。" }
+        }
         guard !projects.isEmpty else { return "至少添加一个作品项目。" }
         guard projects.allSatisfy({ !$0.title.cleaned.isEmpty && !$0.photos.isEmpty }) else {
             return "每个项目都需要标题和至少一张照片。"
@@ -43,7 +95,9 @@ struct ModelProfile: Codable {
 
     func publishedCopy() -> Self {
         var copy = self
-        if !showMeasurements { copy.measurements = "" }
+        if !showMeasurements { copy.measurements = ""; copy.heightValue = nil; copy.heightUnit = nil }
+        if showShoes != true { copy.shoeSize = nil; copy.shoeSystem = nil }
+        copy.projects.removeAll { $0.isPrivate == true }
         return copy
     }
 }
@@ -159,12 +213,17 @@ struct CastingState: Codable {
     var published: ModelProfile?
     var castings: [Casting] = [.example]
     var applications: [CastingApplication] = []
+    var editions: [CardEdition]?
+    var activeEdition: UUID?
+    var releases: [UUID: ModelProfile]?
 
-    mutating func apply(castingID: UUID, projectID: UUID?, answer: String, note: String) throws {
+
+    mutating func apply(castingID: UUID, editionID: UUID? = nil, projectID: UUID?, answer: String, note: String) throws {
         guard let casting = castings.first(where: { $0.id == castingID }), casting.acceptsApplications else {
             throw CastingError("这个机会已结束申请。")
         }
-        guard let published else { throw CastingError("请先发布模卡。") }
+        let selected = editionID.flatMap { releases?[$0] }
+        guard let published = editionID == nil ? published : selected else { throw CastingError("请先发布模卡。") }
         guard !applications.contains(where: { $0.castingID == castingID }) else {
             throw CastingError("你已经申请过这个机会。")
         }
@@ -188,4 +247,25 @@ struct CastingError: LocalizedError {
 
 extension String {
     var cleaned: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+struct CardEdition: Identifiable, Codable {
+    var id = UUID()
+    var name = "通用模卡"
+    var layout = "经典双面卡"
+    var includeSizes: Bool?
+    var picks: [CardPick] = []
+}
+
+struct CardPick: Identifiable, Codable {
+    var id = UUID()
+    var projectID: UUID
+    var digest: String
+    var focus = "原图"
+}
+
+struct PublishedPhoto: Identifiable, Codable {
+    var id: UUID
+    var projectID: UUID
+    var index: Int
 }

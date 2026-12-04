@@ -40,11 +40,17 @@ final class CastingStore: ObservableObject {
         }
     }
 
-    func saveProfile(_ profile: ModelProfile, publish: Bool) throws {
+    func saveStudio(_ profile: ModelProfile, editions: [CardEdition], active: UUID, release: ModelProfile?) throws {
         try changeState { state in
-            if publish, let error = profile.publicationError { throw CastingError(error) }
             state.draft = profile
-            if publish { state.published = profile.publishedCopy() }
+            state.editions = editions
+            state.activeEdition = active
+            if let release {
+                state.published = release
+                var releases = state.releases ?? [:]
+                releases[active] = release
+                state.releases = releases
+            }
         }
     }
 
@@ -62,9 +68,9 @@ final class CastingStore: ObservableObject {
         }
     }
 
-    func apply(castingID: UUID, projectID: UUID?, answer: String, note: String) throws {
+    func apply(castingID: UUID, editionID: UUID?, projectID: UUID?, answer: String, note: String) throws {
         try changeState { state in
-            try state.apply(castingID: castingID, projectID: projectID, answer: answer, note: note)
+            try state.apply(castingID: castingID, editionID: editionID, projectID: projectID, answer: answer, note: note)
         }
     }
 

@@ -60,6 +60,7 @@ private struct CastingRow: View {
 private struct CastingDetailScreen: View {
     @EnvironmentObject private var store: CastingStore
     let castingID: UUID
+    @State private var editionID: UUID?
     @State private var projectID: UUID?
     @State private var answer = ""
     @State private var note = ""
@@ -91,7 +92,14 @@ private struct CastingDetailScreen: View {
                         Label("已提交申请", systemImage: "checkmark.circle")
                     } else if !casting.acceptsApplications {
                         Text("申请已截止。")
-                    } else if let profile = store.state.published {
+                    } else if let profile = editionID.flatMap({ store.state.releases?[$0] }) ?? store.state.published {
+                        Picker("申请模卡", selection: $editionID) {
+                            Text("最近发布").tag(nil as UUID?)
+                            ForEach((store.state.editions ?? []).filter { store.state.releases?[$0.id] != nil }) { edition in
+                                Text(store.state.releases?[edition.id]?.cardName ?? edition.name).tag(Optional(edition.id))
+                            }
+                        }
+                        .onChange(of: editionID) { _, _ in projectID = nil }
                         NavigationLink("查看甲方可见的模卡") {
                             PortfolioPreview(profile: profile, featuredProjectID: projectID)
                         }
@@ -107,7 +115,7 @@ private struct CastingDetailScreen: View {
                         if let error { Text(error).foregroundStyle(.red) }
                         Button("用已发布模卡申请") {
                             do {
-                                try store.apply(castingID: castingID, projectID: projectID, answer: answer, note: note)
+                                try store.apply(castingID: castingID, editionID: editionID, projectID: projectID, answer: answer, note: note)
                             } catch {
                                 self.error = error.localizedDescription
                             }

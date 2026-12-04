@@ -1,0 +1,12 @@
+name: iOS build
+on:
+  push:
+    branches: [ios-mvp]
+    paths: ['Casting/**', 'ModelCasting.xcodeproj/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+jobs:
+  simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -project ModelCasting.xcodeproj -scheme ModelCasting -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

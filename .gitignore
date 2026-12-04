@@ -2,3 +2,5 @@
 DerivedData/
 xcuserdata/
 *.xcuserstate
+cards.sqlite3
+__pycache__/
