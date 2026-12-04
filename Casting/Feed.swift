@@ -622,6 +622,7 @@ private struct SocialDetails: Decodable {
     let saved: Bool
     let following: Bool
     let relationship: String?
+    let post: ModelPost?
     let replies: [SocialReply]
 }
 
@@ -682,6 +683,13 @@ private struct SocialPostScreen: View {
                     }
                     Button(details.saved ? "取消收藏" : "收藏帖子") {
                         Task { await apply(SocialAction(action: "save", enabled: !details.saved)) }
+                    }
+                }
+                if let current = details.post {
+                    Section("帖子") {
+                        Text(current.message.isEmpty ? current.kind.rawValue : current.message)
+                        if !current.city.isEmpty { Label(current.city, systemImage: "location") }
+                        if let rate = current.formattedRate { Text(rate) }
                     }
                 }
                 Section("公开评论") {

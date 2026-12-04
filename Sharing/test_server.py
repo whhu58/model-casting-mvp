@@ -122,5 +122,48 @@ class SharingTest(unittest.TestCase):
             self.assertEqual(get("/social?view=notifications", reader), [])
 
 
+    def test_extended_social_lifecycle(self):
+        a,b,c = "a"*64,"b"*64,"c"*64
+        post = dict(id=str(uuid.uuid4()).upper(), author="Model A", message="Available", city="", amount="",
+                    kind="职业动态", currency="USD", rateUnit="天", categories=[], createdAt=790000000,
+                    profile=dict(avatar=base64.b64encode(b"\xff\xd8\xff").decode()))
+        route = "/social/" + post["id"]
+        def data(url, who):
+            status, body = self.request("GET", url, owner=who)
+            self.assertEqual(status, 200)
+            return json.loads(body)
+        def action(url, who, kind, **fields):
+            return self.request("POST", url, dict(action=kind, **fields), owner=who)[0]
+
+        with patch.dict(os.environ, ENABLE_FEED="1"):
+            self.assertEqual(self.request("POST", "/feed", post, owner=a)[0], 204)
+            self.assertEqual(data("/feed", b)["posts"][0]["avatar"], post["profile"]["avatar"])
+            self.assertEqual(action(route, b, "react", reaction="support"), 204)
+            self.assertEqual(data("/feed", a)["posts"][0]["reactions"], {"support": 1})
+            self.assertEqual(action(route, b, "react", reaction="celebrate"), 204)
+            self.assertEqual(data("/feed", a)["posts"][0]["reactions"], {"celebrate": 1})
+            self.assertEqual(action(route, b, "connect", author="Model B"), 204)
+            peer = data("/social?view=people", a)[0]
+            self.assertEqual(peer["state"], "incoming")
+            self.assertEqual(action("/social", c, "accept", peer=peer["id"]), 404)
+            b_peer = data("/social?view=people", b)[0]["id"]
+            self.assertEqual(action(route, b, "send", peer=b_peer, message="See this"), 403)
+            self.assertEqual(action("/social", a, "accept", peer=peer["id"]), 204)
+            self.assertEqual(action(route, b, "send", peer=b_peer, message="See this"), 204)
+            self.assertEqual(data("/social?view=inbox", a)[0]["message"], "See this")
+            self.assertEqual(data("/social?view=inbox", c), [])
+            self.assertEqual(action(route, b, "repost", author="Model B", message="Worth seeing"), 204)
+            self.assertEqual(data("/feed", a)["posts"][0]["original"]["id"], post["id"])
+            self.assertEqual(action(route, c, "report", message="垃圾内容"), 204)
+            self.assertEqual(len(data("/feed", c)["posts"]), 1)
+            self.assertEqual(len(data("/feed", a)["posts"]), 2)
+            self.assertEqual(action(route, c, "unhide"), 204)
+            self.assertEqual(action(route, c, "mute"), 204)
+            self.assertEqual(len(data("/feed", c)["posts"]), 1)
+            author_id = data("/social?view=muted", c)[0]["id"]
+            self.assertEqual(action("/social", c, "unmute", peer=author_id), 204)
+            self.assertEqual(len(data("/feed", c)["posts"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

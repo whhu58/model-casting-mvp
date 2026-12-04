@@ -537,7 +537,7 @@ struct PortfolioHome: View {
             if let profile = store.state.published {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        ProfileHeader(profile: profile, caption: "默认模卡") {
+                        ProfileHeader(profile: profile, caption: "默认模卡", showOwnAvatar: true) {
                             NavigationLink("预览默认模卡") { PortfolioPreview(profile: profile) }
                                 .buttonStyle(.borderedProminent)
                             if profile.issued != nil {
@@ -602,6 +602,8 @@ struct PortfolioHome: View {
 private struct ProfileHeader<Actions: View>: View {
     let profile: ModelProfile
     let caption: String
+    var showOwnAvatar = false
+    @AppStorage("communityAvatar") private var avatar = ""
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
@@ -610,7 +612,10 @@ private struct ProfileHeader<Actions: View>: View {
                 PhotoTile(bytes: cover, height: 350)
             }
             Text(caption).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(profile.name).font(.system(size: 40, weight: .medium, design: .serif))
+            HStack {
+                if showOwnAvatar { CommunityAvatar(name: profile.name, encoded: avatar, size: 56) }
+                Text(profile.name).font(.system(size: 40, weight: .medium, design: .serif))
+            }
             if !profile.city.isEmpty { Text(profile.city).foregroundStyle(.secondary) }
             if !profile.bio.isEmpty { Text(profile.bio) }
             if !profile.sizeLine.isEmpty { Text(profile.sizeLine).foregroundStyle(.secondary) }

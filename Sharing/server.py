@@ -220,6 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             relation = next((p["state"] for p in self.people(db, owner) if p["id"] == author), None)
             return self.social_json({
                 "relationship": relation,
+                "post": json.loads(body),
                 "profile": json.loads(profile[0]) if profile else public_profile(None, json.loads(body)["author"]),
                 "own": owner == author, "saved": bool(saved), "following": bool(following),
                 "replies": [dict(id=i, author=a, message=m, parent=p) for i,a,m,p in reversed(replies)]
